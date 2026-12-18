@@ -1,0 +1,161 @@
+.agentGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(345px, 100%), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.agentGrid > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agentCard summary,
+.dialogue summary,
+.lane summary,
+.log summary {
+  list-style: none;
+}
+.agentCard summary > .row,
+.log .row,
+.dialogue .row {
+  flex-wrap: wrap;
+}
+.agentCard summary > .row svg,
+.log .row svg,
+.dialogue .row svg,
+.branch svg {
+  color: var(--accent);
+}
+.agentCard .badge {
+  margin-left: auto;
+}
+.agentCard p,
+.dialogue p,
+.lane p {
+  margin: 8px 0;
+}
+.agentCard[open],
+.lane details[open] {
+  grid-column: 1/-1;
+  border-color: var(--accent);
+}
+.clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-weight: 400;
+  line-height: 1.55;
+}
+.branch {
+  border-left: 1px solid var(--border);
+  padding-left: clamp(8px, 2vw, 28px);
+  margin: 12px 0;
+}
+.branch button {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.tree {
+  overflow: auto;
+}
+.kanban {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.lane {
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.lane .panel {
+  padding: 10px 12px;
+}
+.lane h3 {
+  margin: 4px 0;
+}
+.lane:has([open]) {
+  grid-column: 1/-1;
+}
+.log details,
+.dialogue details {
+  padding: 10px;
+  overflow-wrap: anywhere;
+}
+.log details + details {
+  border-top: 1px solid var(--border);
+}
+.log details[open] > .stack,
+.dialogue details[open] > .stack {
+  padding: 12px;
+}
+.log small,
+.dialogue small,
+.lane small,
+.prefs small {
+  color: var(--muted);
+}
+.dialogue {
+  display: grid;
+  gap: 12px;
+}
+.dialogue details {
+  width: 85%;
+  padding: 12px 18px;
+}
+.dialogue .answer {
+  justify-self: end;
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+}
+.prefs label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.prefs input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+}
+.prefs input[type='number'] {
+  width: 135px;
+  margin-left: auto;
+}
+.checkGrid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+}
+.toolbar > * {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 1050px) {
+  .kanban {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 650px) {
+  .kanban {
+    grid-template-columns: 1fr;
+  }
+  .dialogue details {
+    width: 100%;
+  }
+  .log .row b {
+    flex-basis: 100%;
+  }
+  .toolbar input,
+  .toolbar select {
+    width: 100%;
+  }
+  .agentGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
