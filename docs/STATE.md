@@ -1,3 +1,3 @@
 # Точка продолжения
 
-18.12.2026 03:41 MSK (UTC+3). [M-11](TASKS.md), публикация Melnikov AI Studio Monitor. Локальная ветка main, M-01–M-10 приняты, npm run check прошёл. GitHub подтвердил аккаунт boisikmail-droid и отклонил создание приватного melnikov-ai-studio-monitor с HTTP 422 (trade controls). git ls-remote вернул Repository not found. Публикация заблокирована. Следующее действие — после получения доступного приватного репозитория отправить main и проверить совпадение SHA.
+18.12.2026 03:43 +03:00. [M-11](TASKS.md) принята. Melnikov AI Studio Monitor опубликован в [репозитории GitHub](https://github.com/boisikmail-droid/melnikov-ai-studio-monitor), видимость публичная. Ветка main отслеживает origin/main. Для первого коммита 0625b65 проверено совпадение SHA через git ls-remote. Личные привязки сессий, база и зависимости исключены из Git. Блокировок нет. Следующих задач нет.
