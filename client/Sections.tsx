@@ -5,6 +5,8 @@ import type { Props } from './contract'
 import { agents, alerts, kinds } from './model'
 import Resources from './Resources'
 import Settings from './Settings'
+import { People } from './People'
+import AgentBuilder from './AgentBuilder'
 const date = (s?: string) => (s ? new Date(s).toLocaleString('ru-RU') : '—')
 const match = (v: any, q: string) => JSON.stringify(v).toLowerCase().includes(q.trim().toLowerCase())
 const status = ['В плане', 'В работе', 'На проверке', 'Заблокировано', 'Готово']
@@ -84,7 +86,7 @@ function Instructions({ projects }: Props) {
   )
 }
 function Team(p: Props) {
-  const [tab, set] = useState(0),
+  const [tab, set] = useState(p.search ? 0 : 3),
     [q, query] = useState(p.search),
     [filter, f] = useState('')
   const list = agents(p.events, p.state)
@@ -110,7 +112,7 @@ function Team(p: Props) {
       start && (end || state === 'Работает')
         ? Math.max(0, Math.round(((end ? Date.parse(end) : Date.now()) - Date.parse(start)) / 1000)) + ' с'
         : '—'
-    const totals = es.filter((e) => e.usage?.total != null)
+    const totals = es.filter((e) => (e.localUsage || e.usage)?.total != null)
     const text = es.filter(
       (e) => e.text && ['assignment', 'prompt', 'instruction', 'reply', 'message'].includes(e.type),
     )
@@ -142,7 +144,10 @@ function Team(p: Props) {
             Последний ход · {date(start)} → {date(end)} · {duration}
           </span>
           <span>
-            Токены сессии · {totals.length ? num(totals.reduce((n, e) => n + e.usage!.total!, 0)) : '—'}
+            Токены сессии ·{' '}
+            {totals.length
+              ? num(totals.reduce((n, e) => n + ((e.localUsage || e.usage)?.total || 0), 0))
+              : '—'}
           </span>
           {latest.documented?.skills && <span>Навыки по документам · {latest.documented.skills}</span>}
           {latest.documented?.status && <span>Статус по документам · {latest.documented.status}</span>}
@@ -227,7 +232,11 @@ function Team(p: Props) {
   return (
     <div className="stack">
       <div className="toolbar">
-        <Tabs items={['Карточки', 'Связи', 'Настроенные роли']} value={tab} set={set} />
+        <Tabs
+          items={['По проектам', 'Все запуски', 'Связи', 'Файлы ролей']}
+          value={(tab + 1) % 4}
+          set={(i) => set((i + 3) % 4)}
+        />
         {!tab && (
           <>
             <input placeholder="Имя, роль, ID" value={q} onChange={(e) => query(e.target.value)} />
@@ -242,7 +251,18 @@ function Team(p: Props) {
           </>
         )}
       </div>
-      {tab === 2 ? (
+      {tab === 3 ? (
+        <>
+          <small className="muted">
+            В составе показаны только назначенные участники. Прошлые сеансы доступны в истории каждого
+            проекта.
+          </small>
+          {p.projects.map((project) => (
+            <People key={project.id} p={p} project={project} />
+          ))}
+          {!p.projects.length && <p>Добавьте папку проекта и выберите команду.</p>}
+        </>
+      ) : tab === 2 ? (
         <Instructions {...p} />
       ) : tab === 1 ? (
         <section className="panel tree">
@@ -251,15 +271,27 @@ function Team(p: Props) {
           {!list.length && 'Нет запусков'}
         </section>
       ) : (
-        <div className="agentGrid">
-          {visible.map(card)}
+        <div className="stack">
+          {p.projects.map((project) => {
+            const items = visible.filter((a) => a.project === project.id)
+            return items.length ? (
+              <section key={project.id} className="stack">
+                <h2>
+                  {project.name} · {items.length}
+                </h2>
+                <div className="agentGrid">{items.map(card)}</div>
+              </section>
+            ) : null
+          })}
           {!visible.length && <div className="empty">Нет подходящих запусков</div>}
         </div>
       )}
-      <small className="muted">
-        Состояния по журналу Codex. После 15 минут тишины открытый ход считается неподтверждённым. Этапы
-        карточек указаны отдельно.
-      </small>
+      {tab === 0 && (
+        <small className="muted">
+          Состояния по журналу Codex. После 15 минут тишины открытый ход считается неподтверждённым. Этапы
+          карточек указаны отдельно.
+        </small>
+      )}
     </div>
   )
 }
@@ -321,7 +353,7 @@ function Tasks(p: Props) {
                   <details className="panel" key={t.project + t.id}>
                     <summary>
                       <small>
-                        {t.id} · {t.automatic ? 'Codex' : 'TASKS.md'} ·{' '}
+                        {t.id} · {t.automatic ? 'Codex' : t.id.startsWith('MS-') ? 'Студия' : 'TASKS.md'} ·{' '}
                         {p.projects.find((x) => x.id === t.project)?.name}
                       </small>
                       <p>
@@ -333,6 +365,9 @@ function Tasks(p: Props) {
                       {t.activity && <p className="muted">Последнее событие Codex · {t.activity}</p>}
                     </summary>
                     <pre>{t.text}</pre>
+                    {t.id.startsWith('MS-') && (
+                      <button onClick={() => p.go('Студия', t.project, t.id)}>Открыть в студии</button>
+                    )}
                     {t.session && (
                       <button onClick={() => p.go('Агенты', t.project, t.session!)}>Исполнитель</button>
                     )}
@@ -510,6 +545,8 @@ export default function Sections(p: Props) {
   switch (p.page) {
     case 'Агенты':
       return <Team {...p} />
+    case 'Конструктор':
+      return <AgentBuilder {...p} />
     case 'Задачи':
       return <Tasks {...p} />
     case 'Настройки':

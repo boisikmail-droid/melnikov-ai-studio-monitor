@@ -49,6 +49,14 @@ export function sample(dir: string) {
   used = process.cpuUsage()
   time = now
   const disk = fs.statfsSync(dir)
+
+  if (process.platform === 'win32' && !pending && Date.now() >= nextGpu) {
+    pending = true
+    void refreshGpu().finally(() => {
+      pending = false
+      nextGpu = Date.now() + 3000
+    })
+  }
   return {
     cpu,
     self,
@@ -58,5 +66,112 @@ export function sample(dir: string) {
     rss: process.memoryUsage().rss,
     processes,
     ports,
+    gpus,
   }
+}
+
+let pending = false,
+  nextGpu = 0
+let gpus: { name: string; id: string; load: number }[] | undefined
+
+// powershell.exe лежит не в System32, а в WindowsPowerShell\v1.0; при отсутствии — ищем в PATH
+const psExe = () => {
+  const p = join(
+    process.env.SystemRoot ?? 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  )
+  return fs.existsSync(p) ? p : 'powershell.exe'
+}
+
+// Основной путь: перечень адаптеров и загрузка по физическим индексам из счётчиков
+// производительности GPU (Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine).
+// Запасной: только список адаптеров + nvidia-smi для загрузки.
+const gpuScript = [
+  "$adapters = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name })",
+  '$sums = @{}',
+  "Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine | ForEach-Object {",
+  "  if ($_.Name -match 'phys_(\\d+)') {",
+  '    $p = [int]$Matches[1]',
+  '    $sums[$p] = [math]::Round($sums[$p] + $_.UtilizationPercentage, 1)',
+  '  }',
+  '}',
+  '$count = [math]::Max($adapters.Count, $sums.Count)',
+  'if ($count -gt 0) {',
+  '  for ($i = 0; $i -lt $count; $i++) {',
+  '    $name = $adapters[$i]',
+  '    if (-not $name) { $name = \'GPU \' + $i }',
+  '    $load = 0',
+  '    if ($sums.ContainsKey($i)) { $load = $sums[$i] }',
+  '    Write-Output ($i.ToString() + "`t" + $name + "`t" + $load.ToString())',
+  '  }',
+  '}',
+].join('\n')
+
+async function refreshGpu() {
+  let current: { name: string; id: string; load: number }[] | undefined
+  if (process.platform === 'win32') {
+    try {
+      const output = (
+        await run(psExe(), ['-NoProfile', '-Command', gpuScript], {
+          windowsHide: true,
+          timeout: 8000,
+        })
+      ).stdout
+      current = output
+        .split(/\r?\n/)
+        .filter((line) => line.includes('\t'))
+        .map((line) => {
+          const [index, name, load] = line.trim().split('\t')
+          return { name: name || 'GPU ' + index, id: 'phys_' + index, load: Number(load) || 0 }
+        })
+      if (!current.length) current = undefined
+    } catch (e) {
+      current = undefined
+    }
+    if (!current) {
+      try {
+        const gpuOutput = (
+          await run(
+            psExe(),
+            ['-NoProfile', '-Command', 'Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }'],
+            { windowsHide: true, timeout: 8000 },
+          )
+        ).stdout
+        current = gpuOutput
+          .split(/\r?\n/)
+          .filter((line) => line.trim() !== '')
+          .map((line) => ({ name: line.trim(), id: '', load: 0 }))
+
+        // Пробуем получить загрузку через nvidia-smi, если он работает
+        try {
+          const nvidiaOutput = (
+            await run('nvidia-smi', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits'], {
+              windowsHide: true,
+              timeout: 8000,
+            })
+          ).stdout
+          const loads = nvidiaOutput
+            .split(/\r?\n/)
+            .filter((line) => line.trim() !== '')
+            .map((line) => parseInt(line.trim()))
+          if (loads.length > 0) {
+            current.forEach((gpu, index) => {
+              if (index < loads.length) {
+                gpu.load = loads[index]
+              }
+            })
+          }
+        } catch (e) {
+          // nvidia-smi недоступен или NVML не инициализировался — остаются нулевые загрузки
+        }
+      } catch (e) {
+        current = undefined
+      }
+    }
+  }
+
+  gpus = current
 }

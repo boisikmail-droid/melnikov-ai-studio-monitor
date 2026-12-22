@@ -8,23 +8,25 @@ export function agents(events: Row[], state?: State) {
     }
   return Array.from(groups, ([id, events]) => {
     const e = events[0],
-      last = events.find((e) => ['start', 'finish', 'stop', 'decision'].includes(e.type))
+      last = events.find((e) => ['start', 'finish', 'stop', 'blocked', 'decision'].includes(e.type))
     const p = state?.projects.find((p) => p.id === e.project)
     const status =
-      last?.type === 'finish'
-        ? 'Завершил работу'
-        : last?.type === 'stop'
-          ? 'Остановлен'
-          : last?.type === 'decision'
-            ? 'Требуется решение пользователя'
-            : !last ||
-                state?.diagnostics.Codex ||
-                p?.paused ||
-                p?.archived ||
-                p?.error ||
-                Date.now() - Date.parse(e.time) > 900000
-              ? 'Состояние неизвестно'
-              : 'Работает'
+      last?.type === 'blocked'
+        ? 'Заблокировано'
+        : last?.type === 'finish'
+          ? 'Завершил работу'
+          : last?.type === 'stop'
+            ? 'Остановлен'
+            : last?.type === 'decision'
+              ? 'Требуется решение пользователя'
+              : !last ||
+                  state?.diagnostics.Codex ||
+                  p?.paused ||
+                  p?.archived ||
+                  p?.error ||
+                  Date.now() - Date.parse(e.time) > 900000
+                ? 'Состояние неизвестно'
+                : 'Работает'
     return {
       id,
       events,

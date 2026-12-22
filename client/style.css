@@ -7,14 +7,14 @@
   --border: #28313e;
   --text: #edf2f8;
   --muted: #9daabc;
-  --accent: #43d8bf;
+  --accent: #f4b942;
   --green: #59d89e;
   --blue: #70a9ff;
   --purple: #ae91ff;
   --yellow: #f5c46b;
   --orange: #fba268;
   --red: #ff8088;
-  --contrast: #09241f;
+  --contrast: #241703;
   --pad: clamp(16px, 2.1vw, 36px);
   --side: 212px;
   --round: 12px;
@@ -36,7 +36,7 @@
   --border: #d7dfe9;
   --text: #132339;
   --muted: #52647a;
-  --accent: #087c6b;
+  --accent: #7a4a00;
   --green: #09744b;
   --blue: #2660b5;
   --purple: #7553bc;
@@ -448,11 +448,11 @@ nav button small {
   padding: 1px 6px;
   border-radius: 6px;
 }
-nav button:nth-child(9) {
+nav button:nth-child(10) {
   position: relative;
   margin-top: 23px;
 }
-nav button:nth-child(9)::before {
+nav button:nth-child(10)::before {
   content: '';
   position: absolute;
   top: -15px;
@@ -1006,4 +1006,36 @@ main > [role] {
     transition: none !important;
     animation: none !important;
   }
+}
+ .agentBuilder {
+  display: grid;
+  gap: 18px;
+}
+.agentBuilder .formGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.agentBuilder label {
+  display: grid;
+  gap: 7px;
+}
+.agentBuilder textarea {
+  width: 100%;
+  resize: vertical;
+  line-height: 1.5;
+}
+.agentCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 18px;
+}
+.agentInstruction {
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow: auto;
+  color: var(--muted);
+}
+@media (max-width: 700px) {
+  .agentBuilder .formGrid { grid-template-columns: 1fr; }
 }

@@ -114,6 +114,24 @@ export default function Settings({ state, post, theme, setTheme }: Props) {
               {label}
             </label>
           ))}
+          <label>
+            Ключ API Kimi · исполнители студии
+            <input
+              type="password"
+              autoComplete="off"
+              value={cfg.kimiKey}
+              placeholder="Не сохранён"
+              onChange={(e) => c({ ...cfg, kimiKey: e.target.value })}
+            />
+          </label>
+          <small>
+            Нужен для ролей Kimi в студии. Подходят платформенный ключ (platform.kimi.ai) и ключ подписки
+            Kimi Code из консоли kimi.ai/code (sk-kimi-…). Хранится в профиле на этом компьютере, в журнал
+            и отчёты не попадает. Задания и файлы передаются в API Moonshot. Для полноценного агента с
+            правкой файлов и запуском команд установите Kimi Code CLI (npm install -g @moonshot-ai/kimi-code)
+            и добавьте роли «Kimi Code · CLI» — они работают через вашу подписку без передачи данных
+            сторонним сервисам.
+          </small>
         </section>
         <section className="panel stack">
           <h2>Бюджеты и уведомления</h2>
@@ -202,7 +220,10 @@ export default function Settings({ state, post, theme, setTheme }: Props) {
           </small>
           <details>
             <summary className="danger">Очистка общей истории</summary>
-            <p>Все сохранённые события и метрики будут удалены. Для подтверждения введите УДАЛИТЬ.</p>
+            <p>
+              События и метрики будут удалены. Созданные в студии задачи, инструкции и отчёты сохранятся. Для
+              подтверждения введите УДАЛИТЬ.
+            </p>
             <div className="toolbar">
               <input value={confirm} onChange={(e) => v(e.target.value)} />
               <button

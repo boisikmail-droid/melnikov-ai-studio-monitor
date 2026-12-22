@@ -1,8 +1,9 @@
 import type { State, Row, Project } from '../shared'
 export const pages = [
-  'Обзор',
+  'Студия',
   'Проекты',
   'Агенты',
+  'Конструктор',
   'Задачи',
   'События',
   'Поручения',
@@ -18,7 +19,7 @@ export interface Props {
   search: string
   events: Row[]
   projects: Project[]
-  go: (page: string, project?: string, search?: string) => void
+  go: (page: string, project?: string, search?: string, action?: 'compose') => void
   post: (route: string, data: any) => Promise<any>
   theme: string
   setTheme: (s: string) => void

@@ -122,7 +122,7 @@ test('Потеря и восстановление папки при перез�
 test('Раздельные сессии, выключение полных текстов, перезапуск без повтора, очистка', async (t) => {
   const f = fixture(t)
   mkdirSync(f.sessions, { recursive: true })
-  const timestamp = new Date(Date.now() - 60000).toISOString()
+  const timestamp = new Date().toISOString()
   function seed(id: string, cwd: string, total: number) {
     const line = (type: string, payload: object) => JSON.stringify({ type, timestamp, payload }) + '\n'
     writeFileSync(
@@ -130,7 +130,11 @@ test('Раздельные сессии, выключение полных те�
       line('session_meta', { id, cwd }) +
         line('event_msg', { type: 'user_message', message: 'DO_NOT_STORE' }) +
         line('token_usage_record', { thread_id: id, response_id: 'one', usage: { total_tokens: total } }) +
-        line('event_msg', { type: 'turn_aborted' }),
+        line('event_msg', { type: 'turn_aborted' }) +
+        (id === 'unrelated' ? line('event_msg', { type: 'token_count', rate_limits: {
+          primary: { window_minutes: 300, used_percent: 8 },
+          secondary: { window_minutes: 10080, used_percent: 23 },
+        } }) : ''),
     )
   }
   seed('a', f.a, 10)
@@ -148,14 +152,19 @@ test('Раздельные сессии, выключение полных те�
   assert.doesNotMatch(JSON.stringify(s.db.prepare('select * from events').all()), /DO_NOT_STORE|unrelated/)
   assert.equal(events.find((e) => e.project === a.id && e.type === 'usage')?.usage?.total, 10)
   assert.equal(events.find((e) => e.project === b.id && e.type === 'usage')?.usage?.total, 20)
+  assert.equal(s.state().codexTokensToday, 60)
+  assert.equal(s.state().codexQuota?.limits.secondary.used_percent, 23)
   s = f.open()
   await s.tick()
   assert.deepEqual(s.state().events, events)
+  assert.equal(s.state().codexTokensToday, 60)
   s.clear()
   assert.equal(s.state().events.length, 0)
   s = f.open()
   await s.tick()
   assert.equal(s.state().count, 0)
+  assert.equal(s.state().codexTokensToday, undefined)
+  assert.equal(s.state().codexQuota, undefined)
   assert.equal(s.state().projects.length, 2)
 })
 

@@ -29,6 +29,23 @@ type Cursor = {
 // The native Windows realpath may require permissions beyond read access.
 const realpath = promisify(resolvePath)
 const hash = (s: string) => createHash('sha256').update(s).digest('hex')
+export function normalizeCodexLimits(payload: any) {
+  const raw = payload?.rate_limits ?? payload?.rateLimits ?? payload?.info?.rate_limits ?? payload?.info?.rateLimits
+  if (!raw) return undefined
+  const normalizeWindow = (w: any) => {
+    if (!w) return undefined
+    const used = w.used_percent ?? w.usedPercent
+    if (typeof used !== 'number') return undefined
+    return { used_percent: used, window_minutes: count(w.window_minutes ?? w.windowMinutes), resets_at: count(w.resets_at ?? w.resetsAt) }
+  }
+  const limits = {
+    plan_type: id(raw.plan_type ?? raw.planType),
+    primary: normalizeWindow(raw.primary),
+    secondary: normalizeWindow(raw.secondary),
+    credits: raw.credits && /^\d+(\.\d+)?$/.test(String(raw.credits.balance)) ? { balance: String(raw.credits.balance) } : undefined,
+  }
+  return limits.primary || limits.secondary || limits.credits ? limits : undefined
+}
 const pathKey = (s: string) => {
   const p = normalize(s.replace(/^\\\\\?\\/, '')).replace(/[\\/]$/, '')
   return process.platform === 'win32' ? p.toLowerCase() : p
@@ -72,6 +89,7 @@ export function createCollector(
   redact: (text: string) => string,
   home: string,
   canRead: (project: string) => boolean = () => true,
+  accountOnly = false,
 ) {
   db.exec(
     'CREATE TABLE IF NOT EXISTS codex_cursor (file TEXT PRIMARY KEY, project TEXT NOT NULL, state TEXT NOT NULL)',
@@ -91,6 +109,8 @@ export function createCollector(
     const a = record.payload
     const ms = Date.parse(record.timestamp)
     if (!a || !Number.isFinite(ms)) return
+    if (accountOnly && record.type !== 'token_usage_record' &&
+        !(record.type === 'event_msg' && a.type === 'token_count')) return
     const send = (type: string, title: string, extra: Partial<Event> = {}) => {
       const { session, parent, role, name, model, effort, task } = c
       emit(project.id, {
@@ -161,25 +181,8 @@ export function createCollector(
             c.total = current
           }
         }
-        if (!a.rate_limits) return
-        const l = a.rate_limits
-        const window = (w: any) =>
-          w && typeof w.used_percent === 'number'
-            ? {
-                used_percent: w.used_percent,
-                window_minutes: count(w.window_minutes),
-                resets_at: count(w.resets_at),
-              }
-            : undefined
-        const limits = {
-          plan_type: id(l.plan_type),
-          primary: window(l.primary),
-          secondary: window(l.secondary),
-          credits:
-            l.credits && /^\d+(\.\d+)?$/.test(String(l.credits.balance))
-              ? { balance: String(l.credits.balance) }
-              : undefined,
-        }
+        const limits = normalizeCodexLimits(a)
+        if (!limits) return
         const fingerprint = hash(JSON.stringify(limits))
         if (c.limits !== fingerprint) send('limits', 'Лимиты подписки', { limits })
         c.limits = fingerprint
@@ -234,12 +237,13 @@ export function createCollector(
   }
 
   async function read(file: string, projects: Map<string, Project>) {
-    if (!projects.size || unrelated.has(file)) return
+    if ((!accountOnly && !projects.size) || unrelated.has(file)) return
     if (pathKey(await realpath(file)) !== pathKey(file)) return
-    const key = hash(pathKey(file))
+    const key = hash((accountOnly ? 'account:' : '') + pathKey(file))
     const row = find.get(key)
     let c: Cursor | undefined = row && JSON.parse(String(row.state))
-    let project = row && [...projects.values()].find((p) => p.id === row.project)
+    const account = accountOnly ? { id: 'codex-account', path: '' } : undefined
+    let project = account ?? (row && [...projects.values()].find((p) => p.id === row.project))
     if (c && !project) c = undefined
     const handle = await open(file, 'r')
     try {
@@ -274,7 +278,7 @@ export function createCollector(
             if (!c) {
               const m = record?.payload
               if (record?.type !== 'session_meta' || !id(m?.id) || typeof m.cwd !== 'string') return
-              project = projects.get(pathKey(m.cwd))
+              project = account ?? projects.get(pathKey(m.cwd))
               // Internal approval reviews can contain copies of other threads.
               if (
                 !project ||
@@ -296,8 +300,8 @@ export function createCollector(
                 skip: count(m.subagent_history_start_ordinal) ?? 0,
                 session: m.id,
                 parent: id(m.parent_thread_id ?? spawn?.parent_thread_id),
-                name: safe(m.agent_nickname ?? spawn?.agent_nickname),
-                role: safe(m.agent_role ?? spawn?.agent_role),
+                name: accountOnly ? undefined : safe(m.agent_nickname ?? spawn?.agent_nickname),
+                role: accountOnly ? undefined : safe(m.agent_role ?? spawn?.agent_role),
               }
             }
             if (record && project && (!c.line || c.line >= c.skip)) parse(c, project, record, offset + pos)

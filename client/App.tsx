@@ -8,29 +8,25 @@ import {
   ArrowUpRight,
   Bell,
   Bot,
-  CalendarDays,
-  CheckCheck,
   ChevronDown,
   ChevronRight,
   CircleAlert,
   CircleCheck,
   Clock,
   Coins,
-  Cpu,
   FileCode2,
   FolderGit2,
   FolderOpen,
   Folders,
   Gauge,
-  HardDrive,
   Kanban,
-  LayoutDashboard,
   Menu,
   MessageSquareText,
   Moon,
   Pause,
   Pencil,
   Play,
+  PanelsTopLeft,
   Plus,
   Search,
   Settings,
@@ -39,20 +35,24 @@ import {
   Terminal,
   Trash2,
   X,
-  type LucideIcon,
 } from 'lucide-react'
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { State, Project, Row } from '../shared'
 import { pages, type Props } from './contract'
 import { agents, alerts } from './model'
+import { Avatar, Status, Feed } from './Overview'
+import { day, enabled, number, short, stamp, status, tokenSum } from './format'
 import Sections from './Sections'
+import { WorkNow } from './WorkNow'
+import Studio from './Studio'
+import { Picker, People } from './People'
 import './style.css'
 import { attach } from './links'
 
 const icons = [
-  LayoutDashboard,
+  PanelsTopLeft,
   Folders,
   Bot,
+  Pencil,
   Kanban,
   Activity,
   MessageSquareText,
@@ -61,31 +61,22 @@ const icons = [
   Bell,
   Settings,
 ]
-const number = (n?: number) => (n == null ? '—' : n.toLocaleString('ru-RU'))
-const short = (n?: number) =>
-  n == null ? '—' : n.toLocaleString('ru-RU', { notation: 'compact', maximumFractionDigits: 1 })
-const stamp = (s?: string) => (s ? new Date(s).toLocaleString('ru-RU') : 'Нет данных')
-const day = () => new Date().setHours(0, 0, 0, 0)
-const tokenSum = (events: Row[]) =>
-  events.reduce<number | undefined>(
-    (sum, e) => (e.usage?.total == null ? sum : (sum ?? 0) + e.usage.total),
-    undefined,
-  )
 const matches = (s: string, q: string) => s.toLowerCase().includes(q.trim().toLowerCase())
-const enabled = (p: Project) => !p.error && !p.archived && !p.paused
-const status = (p: Project) =>
-  p.error ? 'Недоступен' : p.archived ? 'В архиве' : p.paused ? 'На паузе' : 'Мониторинг'
 const projectText = (p: Project) => [p.name, p.path, ...p.stack].join(' ')
 const eventText = (e: Row) => [e.title, e.session, e.file, e.name, e.role, e.task, e.text].join(' ')
 const route = () => {
   const [index, project = ''] = location.hash.slice(1).split('/')
-  return { page: pages[Number(index)] || pages[0], project }
+  return { page: pages[Number(index)] || pages[0], project, compose: history.state?.compose === true }
 }
 async function request(path: string, data?: unknown, signal?: AbortSignal) {
   const response = await fetch(path, {
     method: data === undefined ? 'GET' : 'POST',
     signal,
-    headers: { 'X-Monitor': '1', 'Content-Type': 'application/json' },
+    headers: {
+      'X-Monitor': '1',
+      'Content-Type': 'application/json',
+      'X-Studio': sessionStorage.getItem('studio-control') || '',
+    },
     body: JSON.stringify(data),
   })
   const json = await response.json()
@@ -214,19 +205,23 @@ function Popup({ title, children, close }: { title: string; children: React.Reac
 }
 
 function Editor({
+  studio,
   modal,
   open,
   post,
   error,
 }: {
   modal: Exclude<Modal, 'menu' | 'find' | { kind: 'event' }>
+  studio: State['studio']
   open: Open
   post: Props['post']
   error: string
 }) {
   const p = modal === 'add' ? null : modal.p
   const remove = modal !== 'add' && modal.kind === 'remove'
+  const [members, change] = useState<string[]>(p ? studio?.teams[p.id] || [] : [])
   const [path, setPath] = useState('')
+  const [createNew, setCreateNew] = useState(modal === 'add')
   const [found, setFound] = useState<string[]>()
   const [busy, setBusy] = useState(false)
   async function submit(action: string, data: unknown) {
@@ -249,10 +244,11 @@ function Editor({
         onSubmit={(e) => {
           e.preventDefault()
           const form = Object.fromEntries(new FormData(e.currentTarget))
-          void submit(
-            remove ? 'remove' : p ? 'project' : 'add',
-            p ? { id: p.id, ...form } : { path: path.trim() },
-          )
+          const action = remove ? 'remove' : p ? 'project' : createNew ? 'create-project' : 'add'
+          void submit(action, {
+            ...(p ? { id: p.id, ...form } : createNew ? { parent: String(form.parent || '').trim(), name: String(form.projectName || '').trim() } : { path: path.trim() }),
+            ...(studio?.control && !remove ? { members } : {}),
+          })
         }}
       >
         {remove ? (
@@ -279,49 +275,15 @@ function Editor({
           </>
         ) : (
           <>
-            <label>
-              Путь к папке
-              <input
-                name="path"
-                placeholder="C:\Projects\my-app"
-                required
-                value={path}
-                onChange={(e) => {
-                  setPath(e.target.value)
-                  setFound(undefined)
-                }}
-              />
-            </label>
-            <button
-              type="button"
-              disabled={busy || !path.trim()}
-              onClick={() => submit('discover', { path: path.trim() })}
-            >
-              <FolderOpen />
-              Найти проекты в папке
-            </button>
-            {found && (
-              <div className="results">
-                {found.length ? (
-                  found.map((v) => (
-                    <button
-                      type="button"
-                      key={v}
-                      onClick={() => {
-                        setPath(v)
-                        setFound(undefined)
-                      }}
-                    >
-                      {v}
-                    </button>
-                  ))
-                ) : (
-                  <span className="muted">Проекты не найдены</span>
-                )}
-              </div>
-            )}
+            <div className="tabs"><button type="button" className={!createNew ? 'active' : ''} onClick={() => setCreateNew(false)}>Подключить папку</button><button type="button" className={createNew ? 'active' : ''} onClick={() => setCreateNew(true)}>Создать проект</button></div>
+            {createNew ? <div className="formGrid"><label>Родительская папка<input name="parent" required placeholder="C:\Projects" /></label><label>Имя директории<input name="projectName" required maxLength={80} placeholder="my-app" /></label></div> : <>
+              <label>Путь к папке<input name="path" placeholder="C:\Projects\my-app" required value={path} onChange={(e) => { setPath(e.target.value); setFound(undefined) }} /></label>
+              <button type="button" disabled={busy || !path.trim()} onClick={() => submit('discover', { path: path.trim() })}><FolderOpen />Найти проекты в папке</button>
+              {found && <div className="results">{found.length ? found.map((v) => <button type="button" key={v} onClick={() => { setPath(v); setFound(undefined) }}>{v}</button>) : <span className="muted">Проекты не найдены</span>}</div>}
+            </>}
           </>
         )}
+        {!remove && studio?.control && <Picker studio={studio} ids={members} change={change} />}
         {error && (
           <span role="alert" className="danger">
             {error}
@@ -332,7 +294,7 @@ function Editor({
             Отмена
           </button>
           <button className={remove ? 'danger' : 'primary'} disabled={busy}>
-            {busy ? 'Подождите…' : remove ? 'Убрать из монитора' : p ? 'Сохранить' : 'Добавить'}
+            {busy ? 'Подождите…' : remove ? 'Убрать из монитора' : p ? 'Сохранить' : createNew ? 'Создать проект' : 'Подключить'}
           </button>
         </div>
       </form>
@@ -463,410 +425,6 @@ function Brand() {
   )
 }
 type View = Props & { open: Open }
-type Team = ReturnType<typeof agents>
-function Metric({
-  title,
-  value,
-  detail,
-  icon: Icon,
-  color,
-  click,
-  hint,
-}: {
-  title: string
-  value: string
-  detail: string
-  icon: LucideIcon
-  color: string
-  click: () => void
-  hint?: string
-}) {
-  return (
-    <button className="panel metric" onClick={click} title={hint || title}>
-      <span className="row">
-        <span className="mark" style={{ color }}>
-          <Icon />
-        </span>
-        {title}
-      </span>
-      <b>{value}</b>
-      <small>{detail}</small>
-    </button>
-  )
-}
-
-function Trend({ events, minutes, change }: { events: Row[]; minutes: number; change: (n: number) => void }) {
-  const [tokens, setTokens] = useState(false)
-  const step = (minutes * 60000) / 30
-  const start = Date.now() - step * 30
-  const data = useMemo(() => {
-    const bins = Array.from({ length: 30 }, (_, i) => {
-      const t = new Date(start + i * step)
-      const label =
-        minutes > 1440
-          ? t.toLocaleString('ru-RU', {
-              day: '2-digit',
-              month: '2-digit',
-              hour: '2-digit',
-              minute: '2-digit',
-            })
-          : t.toLocaleTimeString('ru-RU', {
-              hour: '2-digit',
-              minute: '2-digit',
-              second: minutes < 30 ? '2-digit' : undefined,
-            })
-      return { label, value: 0 }
-    })
-    for (const e of events) {
-      const bin = bins[Math.min(29, Math.floor((Date.parse(e.time) - start) / step))]
-      if (bin) bin.value += tokens ? (e.usage?.total ?? 0) : 1
-    }
-    return bins
-  }, [events, start, step, minutes, tokens])
-  return (
-    <section className="panel trend">
-      <div className="toolbar">
-        <h2>Активность</h2>
-        <div className="tabs">
-          {['События', 'Токены'].map((name, i) => (
-            <button key={name} className={+tokens === i ? 'active' : ''} onClick={() => setTokens(!!i)}>
-              {name}
-            </button>
-          ))}
-        </div>
-        <div className="period row">
-          <CalendarDays />
-          <select
-            aria-label="Период активности"
-            value={minutes}
-            onChange={(e) => change(Number(e.target.value))}
-          >
-            <option value="15">15 минут</option>
-            <option value="60">1 час</option>
-            <option value="360">6 часов</option>
-            <option value="1440">24 часа</option>
-            <option value="10080">7 дней</option>
-          </select>
-        </div>
-      </div>
-      <div className="plot">
-        {!events.length || (tokens && tokenSum(events) == null) ? (
-          <div className="empty">Нет данных за период</div>
-        ) : (
-          <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-            <AreaChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
-              <defs>
-                <linearGradient id="tint" x1="0" x2="0" y1="0" y2="1">
-                  <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.35} />
-                  <stop offset="100%" stopColor="var(--accent)" stopOpacity={0.01} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
-              <XAxis
-                dataKey="label"
-                axisLine={false}
-                tickLine={false}
-                minTickGap={30}
-                tickMargin={10}
-                tick={{ fontSize: 11, fill: 'var(--muted)' }}
-              />
-              <YAxis
-                width={tokens ? 60 : 34}
-                tickFormatter={short}
-                allowDecimals={false}
-                axisLine={false}
-                tickLine={false}
-                tick={{ fontSize: 11, fill: 'var(--muted)' }}
-              />
-              <Tooltip
-                contentStyle={{
-                  background: 'var(--panel2)',
-                  border: '1px solid var(--border)',
-                  borderRadius: 8,
-                }}
-                formatter={(value) => number(Number(value))}
-              />
-              <Area
-                dataKey="value"
-                type="monotone"
-                name={tokens ? 'Токены' : 'События'}
-                stroke="var(--accent)"
-                strokeWidth={2.2}
-                fill="url(#tint)"
-                isAnimationActive={false}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
-        )}
-      </div>
-    </section>
-  )
-}
-
-function Meter({
-  label,
-  value,
-  color,
-  icon: Icon,
-}: {
-  label: string
-  value?: number
-  color: string
-  icon: LucideIcon
-}) {
-  return (
-    <div>
-      <div className="row spread">
-        <span className="row muted">
-          <Icon />
-          {label}
-        </span>
-        <strong>{value == null ? '—' : Math.round(value) + '%'}</strong>
-      </div>
-      <div className="track">
-        {value != null && (
-          <div style={{ width: Math.max(0, Math.min(value, 100)) + '%', background: color }} />
-        )}
-      </div>
-    </div>
-  )
-}
-
-function Resources({ state, go }: Props) {
-  const sys = state.system
-  const latest = state.events.find((e) => e.limits?.primary)
-  const pct = latest?.limits?.primary?.used_percent
-  return (
-    <section className="panel host">
-      <div className="row spread">
-        <h2>Ресурсы</h2>
-        <button className="link" onClick={() => go('Ресурсы')}>
-          Подробнее <ChevronRight />
-        </button>
-      </div>
-      <Meter label="Процессор" icon={Cpu} color="var(--accent)" value={sys.cpu} />
-      <Meter label="Память" icon={Gauge} color="var(--blue)" value={sys.ram} />
-      <div title={latest ? 'Codex · ' + stamp(latest.time) : 'Нет сведений о лимите'}>
-        <Meter label="Лимит Codex" icon={Coins} color="var(--purple)" value={pct} />
-      </div>
-      <div className="row spread muted">
-        <span className="row">
-          <HardDrive />
-          Свободно на диске
-        </span>
-        {sys.free == null ? '—' : short(Math.round(sys.free / 2 ** 30)) + ' ГБ'}
-      </div>
-    </section>
-  )
-}
-
-function Feed({ events, projects, go, open }: View) {
-  const recent = events.filter((e) => !['usage', 'limits'].includes(e.type)).slice(0, 6)
-  return (
-    <section className="panel">
-      <div className="row spread">
-        <h2>Последние события</h2>
-        <button className="link" onClick={() => go('События')}>
-          Все <ChevronRight />
-        </button>
-      </div>
-      <div className="list">
-        {recent.map((e) => {
-          const Icon =
-            e.type === 'error'
-              ? CircleAlert
-              : e.type === 'finish'
-                ? CircleCheck
-                : e.type === 'file'
-                  ? FileCode2
-                  : e.type === 'tool'
-                    ? Terminal
-                    : e.type === 'test'
-                      ? CheckCheck
-                      : Bot
-          return (
-            <button className="feed" key={e.id} onClick={() => open({ kind: 'event', e })}>
-              <Icon className={e.type === 'error' ? 'danger' : e.type === 'finish' ? 'ok' : 'muted'} />
-              <span className="truncate">
-                {e.title}
-                <small>
-                  {[projects.find((p) => p.id === e.project)?.name, e.name || e.role, e.file]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </small>
-              </span>
-              <time title={stamp(e.time)}>{new Date(e.time).toLocaleTimeString('ru-RU')}</time>
-            </button>
-          )
-        })}
-        {!recent.length && <div className="empty">Нет событий</div>}
-      </div>
-    </section>
-  )
-}
-
-function Dashboard(props: View & { active: Team; today?: number }) {
-  const { projects, events, go, active, today } = props
-  const [minutes, setMinutes] = useState(15)
-  const period = events.filter((e) => Date.parse(e.time) >= Date.now() - minutes * 60000)
-  const tasks = projects.flatMap((p) => p.tasks)
-  const ongoing = tasks.filter((t) =>
-    ['В работе', 'На проверке', 'Заблокировано', 'Ожидает решения'].includes(t.status),
-  )
-  const count = (status: string) => tasks.filter((t) => t.status === status).length
-  const issues = period.filter((e) => e.type === 'error' || e.type === 'decision')
-  const attention = projects.filter(
-    (p) =>
-      p.error || p.tasks.some((t) => t.status === 'Заблокировано') || issues.some((e) => e.project === p.id),
-  )
-  const ordered = [...projects].sort(
-    (a, b) => Number(b.favorite) - Number(a.favorite) || Number(enabled(b)) - Number(enabled(a)),
-  )
-  return (
-    <div className="stack">
-      <div className="metrics">
-        <Metric
-          icon={Folders}
-          title="Проекты"
-          value={number(projects.length)}
-          color="var(--blue)"
-          detail={'Под наблюдением · ' + projects.filter(enabled).length}
-          click={() => go('Проекты')}
-        />
-        <Metric
-          icon={Bot}
-          title="Активные агенты"
-          value={number(active.length)}
-          color="var(--accent)"
-          detail={'Запусков · ' + agents(events).length}
-          click={() => go('Агенты')}
-        />
-        <Metric
-          icon={Kanban}
-          title="Задачи в работе"
-          value={number(count('В работе'))}
-          color="var(--purple)"
-          detail={'Готово · ' + count('Готово') + '   /   Блокировки · ' + count('Заблокировано')}
-          click={() => go('Задачи')}
-        />
-        <Metric
-          icon={Coins}
-          title="Токены сегодня"
-          value={short(today)}
-          hint={'Сегодня · ' + number(today) + '; за период · ' + number(tokenSum(period))}
-          color="var(--yellow)"
-          detail={'За период графика · ' + short(tokenSum(period))}
-          click={() => go('Ресурсы')}
-        />
-      </div>
-      <div className="dashgrid">
-        <Trend events={period} minutes={minutes} change={setMinutes} />
-        <Resources {...props} />
-      </div>
-      <div className="dashlower">
-        <div className="stack">
-          {!!ongoing.length && (
-            <section className="panel">
-              <div className="row spread">
-                <h2>Текущие задачи</h2>
-                <button className="link" onClick={() => go('Задачи')}>
-                  Все <ChevronRight />
-                </button>
-              </div>
-              <div className="list">
-                {ongoing.slice(0, 4).map((t) => (
-                  <button
-                    className="feed"
-                    key={t.project + t.id}
-                    onClick={() => go('Задачи', t.project, t.id)}
-                  >
-                    <Kanban />
-                    <span className="truncate">
-                      {t.title}
-                      <small>
-                        {t.status} · {t.owner}
-                      </small>
-                      {t.activity && <small>{t.activity}</small>}
-                    </span>
-                    <ChevronRight />
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-          <section className="panel">
-            <div className="row spread">
-              <h2>Проекты</h2>
-              <button className="link" onClick={() => go('Проекты', '')}>
-                Все проекты <ChevronRight />
-              </button>
-            </div>
-            <div className="list">
-              {ordered.slice(0, 4).map((p) => (
-                <button key={p.id} className="projectLine" onClick={() => go('Проекты', p.id)}>
-                  <Avatar p={p} />
-                  <span className="truncate">
-                    {p.name}
-                    <small>{p.stack.join(' · ') || p.path}</small>
-                  </span>
-                  <Status p={p} />
-                  <ChevronRight />
-                </button>
-              ))}
-            </div>
-            {!projects.length && <div className="empty">Добавьте проект для наблюдения</div>}
-          </section>
-          <section className="panel">
-            <div className="row spread">
-              <h2>Требуют внимания</h2>
-              <button className="link" onClick={() => go('События', '' + props.project, 'Ошибка')}>
-                Ошибки · {issues.filter((e) => e.type === 'error').length}
-                <ChevronRight />
-              </button>
-            </div>
-            {!attention.length ? (
-              <p className="muted">Нет блокировок и ошибок за период</p>
-            ) : (
-              <div className="list">
-                {attention.slice(0, 5).map((p) => (
-                  <button className="feed" key={p.id} onClick={() => go('Проекты', p.id)}>
-                    <CircleAlert className="warn" />
-                    <span className="truncate">
-                      {p.name}
-                      <small>
-                        {p.error ||
-                          p.tasks.find((t) => t.status === 'Заблокировано')?.title ||
-                          issues.find((e) => e.project === p.id)?.title}
-                      </small>
-                    </span>
-                    <ChevronRight />
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
-        <Feed {...props} />
-      </div>
-    </div>
-  )
-}
-
-function Avatar({ p }: { p: Project }) {
-  return (
-    <span className="mark" style={{ color: p.color || 'var(--accent)' }}>
-      {p.icon || <FolderGit2 />}
-    </span>
-  )
-}
-function Status({ p }: { p: Project }) {
-  return (
-    <span className={'badge ' + (enabled(p) ? 'ok' : p.error ? 'danger' : 'muted')}>
-      <i className="dot" />
-      {status(p)}
-    </span>
-  )
-}
 function Actions({ p, post, open }: { p: Project; post: Props['post']; open: Open }) {
   const [busy, setBusy] = useState(false)
   const patch = async (delta: Partial<Project>) => {
@@ -1055,12 +613,15 @@ function ProjectPage(props: View & { p: Project }) {
         </div>
         <Progress p={p} />
         <div className="row wrap">
-          <button onClick={() => go('Агенты')}>Работают · {team.length}</button>
+          <button onClick={() => go('Агенты')}>
+            Команда · {props.state.studio?.teams[p.id]?.length || 0}
+          </button>
           <button onClick={() => go('Задачи')}>Задачи · {p.tasks.length}</button>
           <button onClick={() => go('Файлы')}>Изменения · {files.length}</button>
           <button onClick={() => go('Ресурсы')}>Токены · {number(tokenSum(events))}</button>
         </div>
       </section>
+      <People key={p.id} p={props} project={p} historyOnly />
       <div className="dashlower">
         <div className="stack">
           <section className="panel">
@@ -1110,7 +671,7 @@ function ProjectPage(props: View & { p: Project }) {
             </div>
           </section>
         </div>
-        <Feed {...props} />
+        <Feed {...props} onEvent={(e) => open({ kind: 'event', e })} />
       </div>
       <section className="panel stack">
         <h2>Данные проекта</h2>
@@ -1135,7 +696,7 @@ function ProjectPage(props: View & { p: Project }) {
           <pre>{p.skills.join('\n') || 'Нет данных'}</pre>
         </details>
         <details>
-          <summary>Настроенные агенты · {Object.keys(p.roles).length}</summary>
+          <summary>Файлы ролей · {Object.keys(p.roles).length}</summary>
           {Object.entries(p.roles).map(([k, v]) => (
             <details key={k}>
               <summary>{k}</summary>
@@ -1159,7 +720,7 @@ function ProjectPage(props: View & { p: Project }) {
 
 export default function App() {
   const { state, post, last, error, setError, online, refresh } = useMonitor()
-  const [{ page, project }, setRoute] = useState(route)
+  const [{ page, project, compose }, setRoute] = useState(route)
   const [theme, setTheme] = useState(localStorage.getItem('theme') === 'light' ? 'light' : 'dark')
   const [modal, setModal] = useState<Modal>()
   const [search, setSearch] = useState('')
@@ -1167,11 +728,12 @@ export default function App() {
     setError('')
     setModal(m)
   }
-  const go: Props['go'] = (next, id = project, q = '') => {
+  const go: Props['go'] = (next, id = project, q = '', action) => {
     open()
     const hash = '#' + pages.indexOf(next) + '/' + id
-    if (location.hash !== hash) history.pushState(null, '', hash)
-    setRoute({ page: next, project: id })
+    const create = action === 'compose'
+    if (location.hash !== hash || create !== compose) history.pushState({ compose: create }, '', hash)
+    setRoute({ page: next, project: id, compose: create })
     setSearch(q)
     window.scrollTo(0, 0)
   }
@@ -1201,7 +763,7 @@ export default function App() {
   useEffect(() => {
     if (state && project && !state.projects.some((p) => p.id === project)) {
       history.replaceState(null, '', '#' + pages.indexOf(page) + '/')
-      setRoute({ page, project: '' })
+      setRoute({ page, project: '', compose: false })
     }
   }, [state, page, project])
   if (!state)
@@ -1234,7 +796,7 @@ export default function App() {
             <Icon />
             <span>{title}</span>
             {i === 2 && !!active.length && <small>{active.length}</small>}
-            {i === 8 && !!issues.length && <small>{issues.length}</small>}
+            {i === 9 && !!issues.length && <small>{issues.length}</small>}
           </button>
         )
       })}
@@ -1325,7 +887,14 @@ export default function App() {
           )}
           <div className="heading row spread">
             <h1>{page === 'Проекты' && project ? projects[0]?.name : page}</h1>
-            {(page === 'Обзор' || (page === 'Проекты' && !project)) && add}
+            {(page === 'Задачи' || (page === 'Проекты' && project)) && (
+              <button className="primary" onClick={() => go('Студия', project, '', 'compose')}>
+                <Plus />
+                Поставить задачу
+              </button>
+            )}
+            {page === 'Студия' && add}
+            {page === 'Проекты' && !project && add}
             {page === 'Проекты' && project && (
               <button onClick={() => go('Проекты', '')}>
                 <ArrowLeft />
@@ -1333,8 +902,16 @@ export default function App() {
               </button>
             )}
           </div>
-          {page === 'Обзор' ? (
-            <Dashboard {...props} open={open} active={active} today={today} />
+          {online && (page === 'Задачи' || (page === 'Проекты' && project)) && (
+            <WorkNow p={props} open={(j) => go('Студия', j.project, j.id)} />
+          )}
+          {page === 'Студия' ? (
+            <Studio
+              {...props}
+              compose={compose}
+              key={project + search + compose}
+              onEvent={(e) => open({ kind: 'event', e })}
+            />
           ) : page === 'Проекты' ? (
             <Projects {...props} open={open} />
           ) : (
@@ -1353,7 +930,7 @@ export default function App() {
       ) : modal && modal !== 'add' && modal.kind === 'event' ? (
         <Detail {...props} open={open} e={modal.e} />
       ) : modal ? (
-        <Editor modal={modal} post={post} open={open} error={error} />
+        <Editor modal={modal} studio={state.studio} post={post} open={open} error={error} />
       ) : null}
     </div>
   )

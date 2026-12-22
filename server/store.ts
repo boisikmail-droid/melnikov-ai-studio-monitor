@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { join, basename } from 'node:path'
 import fs from 'node:fs'
 import { local, inspect, redact, ignored } from './projects.ts'
-import type { Project, Settings, Event, Row } from '../shared.ts'
+import type { Project, Settings, Event, Row, KimiQuota } from '../shared.ts'
 import { createCollector } from './codex.ts'
 import { sample, systemList } from './system.ts'
+import { fetchKimiQuota } from './kimiquota.ts'
 
 const defaults: Settings = {
   port: 4317,
@@ -18,6 +19,7 @@ const defaults: Settings = {
   desktop: false,
   muted: [],
   thresholds: [50, 70, 90, 100],
+  kimiKey: '',
 }
 function validated(old: any, patch: any, keys: string[]) {
   const out = { ...old }
@@ -94,7 +96,23 @@ export function createStore(home: string, notify: () => void) {
   let system = sample(home),
     revision = 0,
     stopped = false,
-    nextCheck = 0
+    nextCheck = 0,
+    nextQuota = 0
+  let kimiQuota: KimiQuota | undefined
+  async function refreshKimiQuota() {
+    if (!settings.kimiKey) {
+      kimiQuota = undefined
+      return
+    }
+    try {
+      kimiQuota = await fetchKimiQuota(settings.kimiKey, process.env.STUDIO_KIMI_CODE_URL)
+    } catch (e) {
+      const message = (e as Error).message
+      kimiQuota = kimiQuota
+        ? { ...kimiQuota, time: new Date().toISOString(), error: message }
+        : { time: new Date().toISOString(), windows: [], error: message }
+    }
+  }
   const insert = db.prepare(
     'INSERT OR IGNORE INTO events(project,k,time,type,session,data) VALUES(?,?,?,?,?,?)',
   )
@@ -117,16 +135,30 @@ export function createStore(home: string, notify: () => void) {
       ...extra,
     })
   }
+  const codexHome = process.env.CODEX_HOME || join(process.env.USERPROFILE || process.env.HOME!, '.codex')
   const collector = createCollector(
     db,
     emit,
     redact,
-    process.env.CODEX_HOME || join(process.env.USERPROFILE || process.env.HOME!, '.codex'),
+    codexHome,
     (id) => {
       const p = projects.get(id)
       return !!p && settings.codex && !p.paused && !p.archived && !p.error
     },
   )
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS codex_account_metrics (k TEXT PRIMARY KEY, time TEXT NOT NULL, total INTEGER, limits TEXT);' +
+    'CREATE INDEX IF NOT EXISTS codex_account_usage_time ON codex_account_metrics(time) WHERE total IS NOT NULL;' +
+    'CREATE INDEX IF NOT EXISTS codex_account_quota_time ON codex_account_metrics(time DESC) WHERE limits IS NOT NULL;',
+  )
+  const putCodexMetric = db.prepare('INSERT OR IGNORE INTO codex_account_metrics VALUES (?,?,?,?)')
+  const accountCollector = createCollector(db, (_, event) => {
+    if (Date.parse(event.time) < cutoff()) return
+    if (event.usage?.total !== undefined)
+      putCodexMetric.run(event.key, event.time, event.usage.total, null)
+    else if (event.limits?.primary || event.limits?.secondary)
+      putCodexMetric.run(event.key, event.time, null, JSON.stringify(event.limits))
+  }, redact, codexHome, () => settings.codex, true)
   function watch(p: Project) {
     if (watchers.has(p.id) || p.paused || p.archived || p.error) return
     try {
@@ -134,7 +166,7 @@ export function createStore(home: string, notify: () => void) {
       const w = fs.watch(p.path, { recursive: true }, (kind, file) => {
         if (!file || ignored.test(file) || file.includes('..') || !projects.has(p.id)) return
         if (
-          /^(docs[\\/]|\.codex[\\/]agents|\.agents[\\/]skills|AGENTS.md|package.json|tsconfig.json)/i.test(
+          /^(docs[\\/]|\.(?:ai-studio|codex)[\\/]agents|\.agents[\\/]skills|AGENTS.md|package.json|tsconfig.json)/i.test(
             file,
           )
         )
@@ -244,6 +276,24 @@ export function createStore(home: string, notify: () => void) {
     save(p)
     return projects.get(p.id)
   }
+  function createProject(parent: string, name: string) {
+    const clean = typeof name === 'string' ? name.trim() : ''
+    if (!/^[\p{L}\d][\p{L}\d ._+-]{0,79}$/u.test(clean) || ['.', '..'].includes(clean))
+      throw Error('Укажите короткое имя новой директории без вложенных путей')
+    const root = join(local(parent), clean)
+    if (fs.existsSync(root)) throw Error('Такая директория уже существует')
+    fs.mkdirSync(join(root, 'docs'), { recursive: true })
+    const files: Record<string, string> = {
+      'AGENTS.md': '# Инструкции проекта\n\nЗдесь будут храниться правила работы AI-агентов.\n',
+      'docs/PROJECT.md': '# Проект\n\n## Цель\n\nОпишите цель проекта.\n\n## Команды\n\nДобавьте команды запуска и проверки.\n',
+      'docs/ARCHITECTURE.md': '# Архитектура\n\nДокументатор будет поддерживать этот файл по мере работы.\n',
+      'docs/STATE.md': '# Состояние\n\n## Точка продолжения\n\nПроект создан, задачи ещё не выполнялись.\n',
+      'docs/TASKS.md': '# Задачи\n\n## В плане\n\n## В работе\n\n## Готово\n',
+      'docs/CHANGELOG.md': '# Изменения\n\n## Начало проекта\n\nСоздан AI-каркас проекта.\n',
+    }
+    for (const [file, text] of Object.entries(files)) fs.writeFileSync(join(root, file), text, { flag: 'wx' })
+    return add(root)
+  }
   for (const r of db.prepare('SELECT data FROM projects').all())
     refresh({
       docs: {},
@@ -272,10 +322,15 @@ export function createStore(home: string, notify: () => void) {
         if (db.prepare('DELETE FROM events WHERE time<?').run(new Date(cutoff()).toISOString()).changes)
           revision++
         db.prepare('DELETE FROM metrics WHERE t<?').run(Math.max(cutoff(), Date.now() - 30 * 86400000))
+        db.prepare('DELETE FROM codex_account_metrics WHERE time<?').run(new Date(cutoff()).toISOString())
         db.prepare('INSERT OR REPLACE INTO metrics VALUES(?,?)').run(
           Date.now(),
           JSON.stringify({ ...system, processes: [], ports: [] }),
         )
+      }
+      if (Date.now() > nextQuota) {
+        nextQuota = Date.now() + 300000
+        void refreshKimiQuota()
       }
       for (const id of dirty) {
         const p = projects.get(id)
@@ -284,6 +339,10 @@ export function createStore(home: string, notify: () => void) {
       dirty.clear()
       const active = [...projects.values()].filter((p) => !p.paused && !p.archived && !p.error)
       diagnostics.Codex = settings.codex ? await collector.scan(active) : 'Отключено'
+      if (settings.codex) {
+        const accountError = await accountCollector.scan([])
+        if (accountError) diagnostics.Codex ||= accountError
+      }
       diagnostics['Файлы'] = settings.files ? '' : 'Отключено'
       system = sample(home)
     } catch {
@@ -295,6 +354,12 @@ export function createStore(home: string, notify: () => void) {
     }
   }
   const decode = (r: any): Row => ({ ...JSON.parse(r.data), id: r.id, project: r.project })
+  const latestCodexQuota = db.prepare(
+    'SELECT time,limits FROM codex_account_metrics WHERE limits IS NOT NULL ORDER BY time DESC,rowid DESC LIMIT 1',
+  )
+  const codexTokens = db.prepare(
+    'SELECT SUM(total) total FROM codex_account_metrics WHERE total IS NOT NULL AND time>=? AND time<?',
+  )
   let cache: Row[] = [],
     current = -1
   function state(after?: number) {
@@ -305,12 +370,18 @@ export function createStore(home: string, notify: () => void) {
         .map(decode)
       current = revision
     }
+    const codexQuota = latestCodexQuota.get()
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    const tomorrow = new Date(today)
+    tomorrow.setDate(today.getDate() + 1)
+    const { total } = codexTokens.get(today.toISOString(), tomorrow.toISOString())!
     return {
-      settings,
+      settings: { ...settings, kimiKey: settings.kimiKey ? '••••••' : '' },
       projects: [...projects.values()],
       diagnostics,
       system,
-      version: '1.0.0',
+      version: '1.8.0',
       events:
         after === undefined
           ? cache
@@ -319,12 +390,18 @@ export function createStore(home: string, notify: () => void) {
               .all(after)
               .map(decode),
       count: db.prepare('SELECT COUNT(*) n FROM events').get()!.n,
+      kimiQuota,
+      codexQuota: codexQuota && { time: String(codexQuota.time), limits: JSON.parse(String(codexQuota.limits)) },
+      codexTokensToday: typeof total === 'number' ? total : undefined,
     }
   }
   return {
     db,
+    emit,
+    preferences: () => settings,
     projects,
     add,
+    createProject,
     state,
     tick,
     settings,
@@ -343,6 +420,10 @@ export function createStore(home: string, notify: () => void) {
       revision++
     },
     configure(data: any) {
+      if (data?.kimiKey === '••••••') {
+        data = { ...data }
+        delete data.kimiKey
+      }
       settings = validated(settings, data, Object.keys(defaults))
       set('settings', settings)
       if (db.prepare('DELETE FROM events WHERE time<?').run(new Date(cutoff()).toISOString()).changes)
@@ -350,6 +431,7 @@ export function createStore(home: string, notify: () => void) {
       return settings
     },
     clear() {
+      db.exec('DELETE FROM codex_account_metrics')
       floor = Date.now()
       set('floor', floor)
       db.exec('DELETE FROM events;DELETE FROM metrics')
@@ -365,6 +447,7 @@ export function createStore(home: string, notify: () => void) {
       stopped = true
       clearTimeout(timer)
       collector.close()
+      accountCollector.close()
       for (const w of watchers.values()) w.close()
       db.close()
     },

@@ -17,6 +17,7 @@ test-results/
 runtime.json
 server.lock
 .ai-studio-monitor/
+.ai-studio/profiles/
 docs/MONITOR.json
 .codex/auth.json
 .codex/sessions/

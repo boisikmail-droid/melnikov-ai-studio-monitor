@@ -26,6 +26,22 @@ export function attach(s: State): State {
     tasks: p.tasks.map((t) => ({ ...t })),
   }))
   const byProject = new Map(projects.map((p) => [p.id, p]))
+  for (const j of s.studio?.jobs || []) {
+    const step = j.steps[j.index]
+    byProject.get(j.project)?.tasks.push({
+      id: j.id,
+      title: j.title,
+      project: j.project,
+      status: j.status,
+      owner:
+        j.steps
+          .filter((s) => s.status === 'В работе')
+          .map((s) => s.name)
+          .join(', ') || step.name,
+      text: j.description,
+      session: step.session,
+    })
+  }
   const cards = new Map<string, Task>()
   for (const p of projects) for (const task of p.tasks) cards.set(p.id + '/' + task.id, task)
   const created = new Map<Task, number>()

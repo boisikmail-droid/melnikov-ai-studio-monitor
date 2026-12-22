@@ -454,7 +454,7 @@
 ```text
 AGENTS.md
 
-.codex/
+.ai-studio/
 config.toml
 agents/
 

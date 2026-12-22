@@ -6,6 +6,11 @@ import { randomUUID } from 'node:crypto'
 import { backup } from 'node:sqlite'
 import { createStore } from './store.ts'
 import { local, discover, diff } from './projects.ts'
+import { createStudio } from './studio.ts'
+import { checkLocal, startLocal } from './ollama.ts'
+import { checkKimi, bindKimiKey } from './kimi.ts'
+import { checkKimiCode } from './kimicode.ts'
+import { availableModels } from './models.ts'
 
 const home = resolve(process.env.MONITOR_HOME || join(homedir(), '.ai-studio-monitor'))
 fs.mkdirSync(home, { recursive: true })
@@ -42,9 +47,15 @@ function notify() {
 }
 const store = createStore(home, notify),
   secret = randomUUID()
+bindKimiKey(() => store.preferences().kimiKey || process.env.STUDIO_KIMI_KEY || '')
+const studio = createStudio(store, notify)
+const control = randomUUID()
+let ticket = '',
+  expires = 0
 let port = Number(process.env.MONITOR_PORT || store.settings.port)
 const host = '127.0.0.1'
 function stop() {
+  studio.close()
   for (const c of clients) c.end()
   server.close()
   store.close()
@@ -66,6 +77,12 @@ const server = http.createServer(async (req, res) => {
   const origin = 'http://' + host + ':' + port
   const h = req.headers
   const route = req.url || ''
+  const authorized = h['x-studio'] === control
+  const snapshot = (after?: number) => ({
+    ...store.state(after),
+    port,
+    studio: { ...studio.snapshot(), control: authorized },
+  })
   if (
     h.host !== host + ':' + port ||
     (h.origin && h.origin !== origin) ||
@@ -98,7 +115,8 @@ const server = http.createServer(async (req, res) => {
     if (h['x-monitor'] !== '1') return deny()
     if (req.method === 'GET') {
       if (route === '/api/health') return send({ app: 'ai-studio-monitor', pid: process.pid })
-      if (route === '/api/state') return send({ ...store.state(), port })
+      if (route === '/api/state') return send(snapshot())
+      if (route === '/api/models') return send(await availableModels(store.preferences().kimiKey || ''))
       return send({}, 404)
     }
     if (req.method !== 'POST' || !h['content-type']?.startsWith('application/json')) return deny()
@@ -112,32 +130,75 @@ const server = http.createServer(async (req, res) => {
     if (!d || typeof d !== 'object' || Array.isArray(d)) throw Error()
     let result: any = { ok: true }
     switch (route) {
+      case '/api/ticket':
+        if (d.secret !== secret) return deny()
+        ticket = randomUUID()
+        expires = Date.now() + 60000
+        return send({ ticket })
+      case '/api/unlock':
+        if (!ticket || d.ticket !== ticket || Date.now() > expires || h.origin !== origin) return deny()
+        ticket = ''
+        return send({ control })
+      case '/api/studio':
+        if (!authorized || h.origin !== origin) return deny()
+        try {
+          if (d.action === 'startLocal') return send(await startLocal())
+          if (d.action === 'checkLocal') return send(await checkLocal(new AbortController().signal))
+          if (d.action === 'checkKimi') return send(await checkKimi(AbortSignal.timeout(60000)))
+          if (d.action === 'checkKimiCode') return send(await checkKimiCode(AbortSignal.timeout(90000)))
+          if (['plan', 'create'].includes(d.action) && !studio.snapshot().teams[d.project])
+            throw Error('Назначьте проекту руководителя и исполнителей')
+          return send(studio.command(d))
+        } catch (e) {
+          return send({ error: (e as Error).message }, 400)
+        }
       case '/api/stop':
         if (d.secret !== secret) return deny()
+        if (studio.running()) return send({ error: 'Сначала остановите задачи студии' }, 409)
         res.once('finish', stop)
         return send(result)
       case '/api/discover':
         return send(discover(local(d.path)))
       case '/api/add':
+        if (d.members !== undefined) {
+          if (!authorized || h.origin !== origin) return deny()
+          studio.validateTeam(d.members)
+        }
         result = store.add(d.path)
+        if (d.members !== undefined) studio.saveTeam(result.id, d.members)
+        break
+      case '/api/create-project':
+        if (!authorized || h.origin !== origin) return deny()
+        result = store.createProject(d.parent, d.name)
+        if (d.members !== undefined) studio.saveTeam(result.id, d.members)
         break
       case '/api/remove':
+        if (studio.busy(d.id)) return send({ error: 'Сначала остановите задачу' }, 409)
         store.remove(d.id)
+        studio.remove(d.id)
         break
       case '/api/project':
+        if (d.members !== undefined) {
+          if (!authorized || h.origin !== origin) return deny()
+          studio.validateTeam(d.members)
+        }
+        if (studio.busy(d.id) && (d.paused || d.archived))
+          return send({ error: 'Сначала остановите задачу' }, 409)
         result = store.update(d.id, d)
+        if (d.members !== undefined) studio.saveTeam(d.id, d.members)
         break
       case '/api/settings':
         result = store.configure(d)
         break
       case '/api/sync':
-        return send({ ...store.state(Number.isSafeInteger(d.after) ? d.after : 0), port })
+        return send(snapshot(Number.isSafeInteger(d.after) ? d.after : 0))
       case '/api/history':
         return send(store.history(Number.isSafeInteger(d.before) ? d.before : Number.MAX_SAFE_INTEGER))
       case '/api/diff':
         return send(await diff(store.projects.get(d.id)!))
       case '/api/clear':
         if (d.confirm !== 'УДАЛИТЬ') return deny()
+        if (studio.running()) return send({ error: 'Сначала остановите задачи студии' }, 409)
         store.clear()
         break
       case '/api/backup': {

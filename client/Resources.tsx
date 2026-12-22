@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { Activity, CalendarDays, Cpu, Database, HardDrive, MemoryStick } from 'lucide-react'
+import { Activity, CalendarDays, Cpu, Database, HardDrive, MemoryStick, Sparkles } from 'lucide-react'
 import type { Row } from '../shared'
 import type { Props } from './contract'
+import { codexWindowName } from './format'
 import './resources.css'
 
 type Usage = NonNullable<Row['usage']>
@@ -301,7 +302,7 @@ function Chart({ rows, spans }: { rows: Row[]; spans: Map<number, number> }) {
           <small className="muted">
             {
               [
-                'Сумма по ответам Codex',
+                'Сумма по ответам Codex и Kimi студии',
                 'Бирюзовый — входящие, синий — исходящие',
                 'Кешированные входящие / все входящие с данными о кеше',
                 'Уникальные сессии с событиями в интервале',
@@ -318,13 +319,17 @@ function Chart({ rows, spans }: { rows: Row[]; spans: Map<number, number> }) {
   )
 }
 
-function Limits({ row }: { row?: Row }) {
+function Limits({ row, total }: { row?: Pick<Row, 'time' | 'limits'>; total?: number }) {
   const l = row?.limits
   return (
     <section className="panel rs-limits">
       <div className="rs-line">
         <h2>Лимиты подписки</h2>
         <span className="badge">{l?.plan_type || 'Тариф неизвестен'}</span>
+      </div>
+      <div className="rs-line">
+        <span>Codex · токены сегодня</span>
+        <strong>{fmt(total)}</strong>
       </div>
       {row ? (
         <small className="muted">Снимок Codex · {date(Date.parse(row.time))}</small>
@@ -338,7 +343,7 @@ function Limits({ row }: { row?: Row }) {
           <div key={i} className="rs-window">
             <div className="rs-line">
               <b>
-                {w.window_minutes ? duration(w.window_minutes * 60000) : i ? 'Дополнительный' : 'Основной'}
+                {codexWindowName(w.window_minutes, i)}
               </b>
               <span>{pct(w.used_percent)} использовано</span>
             </div>
@@ -382,6 +387,20 @@ export default function Resources({ state, events, projects, go, search }: Props
   const { totals: u } = info,
     last = rows.find((r) => r.usage)
   const system = state.system
+  const kimiHours = new Map<string, number>()
+  let kimiRequests = 0,
+    kimiStops = 0
+  for (const e of events) {
+    if (Date.parse(e.time) < new Date().setHours(0, 0, 0, 0)) continue
+    if (e.source !== 'Студия · Kimi' && e.source !== 'Студия · Kimi Code') continue
+    if (e.type === 'usage' && e.usage) {
+      kimiRequests++
+      const hour = e.time.slice(0, 13)
+      kimiHours.set(hour, (kimiHours.get(hour) ?? 0) + 1)
+    }
+    if (e.type === 'error' && /лимит|429|квот|quota|rate/i.test(e.title + ' ' + (e.text || ''))) kimiStops++
+  }
+  const kimiPeak = Math.max(0, ...kimiHours.values())
   const groups = info.groups.filter((g) => g.label.toLowerCase().includes(search.trim().toLowerCase()))
   const hasDocs = rows.some((r) => r.source === 'docs/TASKS.md')
   const calculated = rows.some((r) => r.usage && r.source?.includes('расчёт'))
@@ -415,7 +434,7 @@ export default function Resources({ state, events, projects, go, search }: Props
           {period === 'Текущая сессия' && <small>Последняя активная · {current || 'нет данных'}</small>}
         </div>
         <small className="muted">
-          Codex JSONL · {calculated ? 'включая разности счётчиков' : 'отчёты об использовании'} ·{' '}
+          Codex JSONL и Kimi API · {calculated ? 'включая разности счётчиков' : 'отчёты об использовании'} ·{' '}
           {fmt(rows.filter((r) => r.usage).length)} записей
         </small>
       </div>
@@ -446,7 +465,7 @@ export default function Resources({ state, events, projects, go, search }: Props
       </div>
       <div className="rs-pair">
         <Chart rows={rows} spans={info.spans} />
-        <Limits row={state.events.find((r) => r.limits)} />
+        <Limits row={state.codexQuota} total={state.codexTokensToday} />
       </div>
       <section className="panel rs-groups">
         <div className="rs-line">
@@ -598,6 +617,24 @@ export default function Resources({ state, events, projects, go, search }: Props
             <Activity /> Монитор<strong>{pct(system.self)} CPU</strong>
             <small>{fmt(system.rss / 2 ** 20)} МиБ RAM</small>
           </div>
+          <div
+            title="API Moonshot не сообщает остаток квоты подписки; показана наблюдаемая активность Kimi за сегодня."
+          >
+            <Sparkles /> Kimi · сегодня
+            <strong>{kimiRequests ? fmt(kimiRequests) + ' запросов' : '—'}</strong>
+            <small>
+              {kimiRequests
+                ? 'пик ' + fmt(kimiPeak) + '/ч' + (kimiStops ? ' · стопы ' + kimiStops : '') + ' · квоту не сообщает'
+                : 'нет данных'}
+            </small>
+          </div>
+          {system.gpus && system.gpus.map((gpu, i) => (
+            <div key={i}>
+              <span className="muted">GPU {i + 1}</span>
+              <strong>{pct(gpu.load)}</strong>
+              <small>{gpu.name}</small>
+            </div>
+          ))}
         </div>
         <div className="rs-pair">
           {[system.processes, system.ports].map((list, i) => (

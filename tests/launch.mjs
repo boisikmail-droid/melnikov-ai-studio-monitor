@@ -40,6 +40,19 @@ try {
   assert.equal((await call('state', null, { Origin: 'https://example.invalid' })).status, 403)
   assert.equal((await call('live', null, { Origin: 'https://example.invalid' })).status, 403)
   assert.equal((await call('stop', { secret: 'dummy' })).status, 403)
+  const origin = { Origin: 'http://127.0.0.1:' + first.port }
+  assert.equal((await call('studio', { action: 'run' }, origin)).status, 403)
+  assert.equal((await call('ticket', { secret: 'wrong' })).status, 403)
+  const token = await (await call('ticket', { secret: first.secret })).json()
+  assert.equal((await call('unlock', token, { Origin: 'https://example.invalid' })).status, 403)
+  const { control } = await (await call('unlock', token, origin)).json()
+  assert.ok(control)
+  assert.equal((await call('unlock', token, origin)).status, 403)
+  assert.equal(
+    (await call('studio', { action: 'run' }, { Origin: 'https://example.invalid', 'X-Studio': control }))
+      .status,
+    403,
+  )
   assert.equal((await call('clear', {})).status, 403)
   assert.equal((await call('add', { path: project })).status, 200)
   const saved = await (await call('backup', {})).json()
@@ -55,4 +68,3 @@ try {
   busy.close()
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 })
 }
-

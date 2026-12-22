@@ -80,6 +80,7 @@ async function main() {
       redirect: 'error',
       signal: AbortSignal.timeout(5000),
     })
+    if (result.status === 409) throw Error('Сначала остановите выполняющиеся задачи в разделе «Студия».')
     if (!result.ok) throw Error('Монитор не подтвердил остановку.')
     await result.body?.cancel()
     for (let i = 0; i < 50; i++) {
@@ -127,7 +128,18 @@ async function main() {
   }
   console.log('Melnikov AI Studio Monitor — ' + active.url)
   if (process.env.MONITOR_NO_BROWSER !== '1') {
-    const result = spawnSync(shell, ['/d', '/c', 'start', active.url], { windowsHide: true })
+    const res = await fetch(active.url + '/api/ticket', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ secret: active.secret }),
+      redirect: 'error',
+    })
+    if (!res.ok) throw Error('Для обновления студии остановите предыдущую версию через stop.bat.')
+    const { ticket } = await res.json()
+    if (!/^[a-f0-9-]{36}$/.test(ticket)) throw Error('Ошибка авторизации студии')
+    const result = spawnSync(shell, ['/d', '/c', 'start', active.url + '/#studio=' + ticket], {
+      windowsHide: true,
+    })
     if (result.status !== 0) throw Error('Откройте указанный адрес в браузере вручную.')
   }
 }
@@ -136,4 +148,3 @@ main().catch((error) => {
   console.error(error.message)
   process.exitCode = 1
 })
-

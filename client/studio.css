@@ -1,0 +1,310 @@
+.studio {
+  overflow-wrap: anywhere;
+}
+.studioLayout {
+  display: grid;
+  grid-template-columns: minmax(230px, 0.75fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 18px;
+}
+.studioLayout.composer {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+}
+.studioLayout > * {
+  min-width: 0;
+}
+.studio .tabs button {
+  padding: 9px 14px;
+  min-height: 38px;
+}
+.studio .brief {
+  white-space: pre-wrap;
+  line-height: 1.55;
+  max-height: 360px;
+  overflow: auto;
+}
+.studio label:not(.row) {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.studio input:not([type='checkbox']),
+.studio select,
+.studio textarea {
+  width: 100%;
+  min-width: 0;
+}
+.studio textarea {
+  resize: vertical;
+  min-height: 84px;
+  font: inherit;
+  line-height: 1.5;
+  padding: 12px;
+}
+.studio .stage {
+  padding-top: 13px;
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 7px;
+}
+.studio .stage.row {
+  display: flex;
+  align-items: center;
+}
+.studio .stage label {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+.studio input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+}
+.studio .stage .link {
+  justify-self: start;
+}
+.studio .jobList {
+  gap: 9px;
+  max-height: 74vh;
+  overflow-y: auto;
+}
+.studio .jobList button {
+  display: grid;
+  text-align: left;
+  justify-content: stretch;
+  white-space: normal;
+  padding: 15px;
+  line-height: 1.45;
+  gap: 5px;
+  background: var(--panel);
+}
+.studio .jobList small {
+  color: var(--muted);
+}
+.studio .jobList .selected {
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  border-color: var(--accent);
+}
+.studio .jobList strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.studio .runChart {
+  display: grid;
+  gap: 12px;
+  background: var(--bg);
+  padding: 16px;
+  border-radius: 10px;
+}
+.studio .barRow {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(65px, 1fr) minmax(70px, 3fr) minmax(48px, 1fr);
+  gap: 10px;
+}
+.studio .barTrack {
+  background: var(--border);
+  overflow: hidden;
+  border-radius: 4px;
+}
+.studio .barTrack div {
+  height: 9px;
+  border-radius: 4px;
+}
+.studio .spread {
+  flex-wrap: wrap;
+}
+.studio .empty {
+  display: grid;
+  gap: 14px;
+  justify-items: center;
+}
+
+@media (max-width: 850px) {
+  .studioLayout,
+  .studioLayout.composer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .studio .jobList {
+    max-height: 220px;
+  }
+  .studio .tabs button {
+    padding: 8px;
+  }
+  .studio .runChart {
+    padding: 10px;
+  }
+  .studio .barRow {
+    gap: 5px;
+  }
+  .studio .toolbar button {
+    white-space: normal;
+  }
+}
+
+.centerStats,
+.centerGrid,
+.parallelList {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.centerStats section,
+.centerGrid section {
+  min-width: 0;
+}
+.centerStats section > .row strong {
+  font-size: 24px;
+  color: var(--accent);
+}
+.centerStats .link {
+  display: block;
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+  margin-top: 8px;
+}
+.centerGrid {
+  grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr);
+  align-items: start;
+}
+.centerGrid h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+}
+.parallelList {
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  max-height: 260px;
+  overflow: auto;
+}
+.parallelList label {
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  cursor: pointer;
+}
+.parallelList small,
+.centerGrid small {
+  display: block;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.spanAxis {
+  display: flex;
+  justify-content: space-between;
+  margin: 0 6px;
+}
+.studio .spanRow {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  padding: 12px 6px;
+  text-align: left;
+  white-space: normal;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+}
+.studio .spanRow:hover {
+  background: var(--bg);
+}
+.spanTrack {
+  display: block;
+  height: 8px;
+  position: relative;
+  overflow: hidden;
+  border-radius: 4px;
+  background: repeating-linear-gradient(to right, var(--border) 0 1px, transparent 1px 25%), var(--bg);
+}
+.spanTrack span {
+  position: absolute;
+  height: 100%;
+  min-width: 4px;
+  border-radius: 4px;
+}
+.loadItem {
+  display: grid;
+  gap: 6px;
+}
+.studio .tabs {
+  flex-wrap: wrap;
+}
+@media (max-width: 980px) {
+  .centerGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .centerStats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 560px) {
+  .centerStats {
+    gap: 7px;
+  }
+  .centerStats section {
+    padding: 10px;
+  }
+  .spanAxis small:nth-child(even) {
+    display: none;
+  }
+  .centerGrid section {
+    padding: 12px;
+  }
+  .studio .tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+  }
+}
+.studio .periodRow select {
+  width: auto;
+}
+.economyFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.economySwitch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.economySwitch button[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--bg);
+}
+.tokenStats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.tokenStats.pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.tokenStats strong {
+  display: block;
+  margin-top: 4px;
+}
+.studio progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent);
+}
+@media (max-width: 720px) {
+  .economyFields,
+  .tokenStats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.workNow,.jobPulse {display:grid;gap:8px;min-width:0;overflow-wrap:anywhere}
+.workNow {border-left:3px solid var(--accent);margin-bottom:14px}
+.workNow .jobPulse {border-top:1px solid var(--line);padding-top:8px}
+.jobPulse {font-size:13px;line-height:1.55}
+.jobPulse .row {flex-wrap:wrap}

@@ -1,7 +1,7 @@
 {
   "name": "ai-studio-monitor",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.8.0",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -16,7 +16,10 @@
     "launch": "node tests/launch.mjs"
   },
   "dependencies": {
+    "@ast-grep/napi": "0.51.4",
+    "@openai/codex": "0.179.0",
     "@radix-ui/react-dialog": "^1.1.15",
+    "js-tiktoken": "1.0.21",
     "lucide-react": "^0.540.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

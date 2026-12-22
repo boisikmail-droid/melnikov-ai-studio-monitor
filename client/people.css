@@ -1,0 +1,121 @@
+.people,
+.peoplePicker,
+.people > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.peoplePicker {
+  display: grid;
+  gap: 12px;
+}
+.pickGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 10px;
+}
+.pickGrid > div {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+.pickGrid b {
+  font-size: 13px;
+}
+.pickGrid .pickWorker,
+.studio .pickGrid label.pickWorker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  padding: 9px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.pickWorker:has(:checked) {
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
+  border-color: var(--accent);
+}
+.pickWorker input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+  margin: 0;
+  flex-shrink: 0;
+}
+.people small,
+.peoplePicker small {
+  display: block;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.roster {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+}
+.worker {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  border: 1px solid var(--border);
+  padding: 14px;
+  border-radius: 12px;
+}
+.initial {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--accent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.initial.codex {
+  color: var(--blue);
+}
+.initial.kimi {
+  color: var(--violet, #8b5cf6);
+}
+.initial.kimi-code {
+  color: var(--gold, #d97706);
+}
+.people .personRun {
+  display: grid;
+  grid-template-columns: minmax(210px, 1fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 16px;
+  justify-content: stretch;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  padding: 12px;
+}
+.people .spread select {
+  max-width: 100%;
+  width: auto;
+}
+.people summary {
+  cursor: pointer;
+  padding: 10px 0;
+}
+.people > .row,
+.people .spread,
+.peoplePicker .spread {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.people > button {
+  justify-self: start;
+}
+@media (max-width: 680px) {
+  .people .personRun {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+  .people .spread select {
+    width: 100%;
+  }
+}

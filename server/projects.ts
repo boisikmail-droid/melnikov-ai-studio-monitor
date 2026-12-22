@@ -86,10 +86,11 @@ export function inspect(p: Project): Project {
   }
   const mapping = read(root, 'docs/MONITOR.json')
   if (mapping) docs.MONITOR = redact(mapping)
-  for (const x of list(root, '.codex/agents')
+  const roleDir = fs.existsSync(path.join(root, '.ai-studio', 'agents')) ? '.ai-studio/agents' : '.codex/agents'
+  for (const x of list(root, roleDir)
     .filter((x) => x.isFile() && x.name.endsWith('.toml'))
     .slice(0, 100)) {
-    roles[x.name.slice(0, -5)] = redact(read(root, '.codex/agents/' + x.name))
+    roles[x.name.slice(0, -5)] = redact(read(root, roleDir + '/' + x.name))
   }
   const skills = list(root, '.agents/skills')
     .filter((x) => x.isDirectory())
