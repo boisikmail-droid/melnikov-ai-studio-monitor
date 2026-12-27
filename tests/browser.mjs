@@ -44,10 +44,15 @@ writeFileSync(
       response_id: 'first',
       usage: { input_tokens: 100, output_tokens: 23, total_tokens: 123 },
     }) +
-    (catalogOnly ? line('event_msg', { type: 'token_count', rate_limits: {
-      primary: { window_minutes: 300, used_percent: 8 },
-      secondary: { window_minutes: 10080, used_percent: 23 },
-    } }) : '') +
+    (catalogOnly
+      ? line('event_msg', {
+          type: 'token_count',
+          rate_limits: {
+            primary: { window_minutes: 300, used_percent: 8 },
+            secondary: { window_minutes: 10080, used_percent: 23 },
+          },
+        })
+      : '') +
     line('event_msg', { type: 'turn_aborted' }),
 )
 writeFileSync(
@@ -155,11 +160,13 @@ try {
       await page.getByText('Codex · 7 дней', { exact: true }).waitFor()
       const localTokens = page.getByText('Codex · токены сегодня', { exact: true }).locator('..')
       await localTokens.getByText('123', { exact: true }).waitFor()
-      const { ticket } = await (await fetch(url + '/api/ticket', {
-        method: 'POST',
-        headers: { 'X-Monitor': '1', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ secret }),
-      })).json()
+      const { ticket } = await (
+        await fetch(url + '/api/ticket', {
+          method: 'POST',
+          headers: { 'X-Monitor': '1', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ secret }),
+        })
+      ).json()
       await page.goto('about:blank')
       await page.goto(url + '/#studio=' + ticket)
       const name = 'Catalog-' + width
@@ -172,7 +179,10 @@ try {
       await nav('Конструктор')
       const role = page.locator('.agentBuilder form select').first()
       await role.selectOption({ label: 'Фуллстек-разработчик' })
-      assert.match(await page.getByLabel('Инструкции агента').inputValue(), /контракт между интерфейсом и API/)
+      assert.match(
+        await page.getByLabel('Инструкции агента').inputValue(),
+        /контракт между интерфейсом и API/,
+      )
       await role.selectOption({ label: 'Документатор' })
       assert.match(await page.getByLabel('Инструкции агента').inputValue(), /docs\/STATE.md/)
       await page.getByLabel('Имя агента').fill(name)
@@ -195,12 +205,16 @@ try {
       const root = join(base, name)
       assert.ok(existsSync(join(root, 'AGENTS.md')))
       assert.ok(existsSync(join(root, 'docs', 'STATE.md')))
-      writeFileSync(join(sessions, 'rollout-' + name + '.jsonl'),
+      writeFileSync(
+        join(sessions, 'rollout-' + name + '.jsonl'),
         line('session_meta', { id: name, cwd: root }) +
-        line('event_msg', { type: 'token_count', rate_limits: {
-          primary: { window_minutes: 300, used_percent: 8 },
-          secondary: { window_minutes: 10080, used_percent: 23 },
-        } }),
+          line('event_msg', {
+            type: 'token_count',
+            rate_limits: {
+              primary: { window_minutes: 300, used_percent: 8 },
+              secondary: { window_minutes: 10080, used_percent: 23 },
+            },
+          }),
       )
       await nav('Студия')
       await press(button('Обзор'))
@@ -232,7 +246,9 @@ try {
       const createButton = button('Создать задачу')
       const planButton = button('Поручить план руководителю')
       const studioRequest = (action) =>
-        page.waitForRequest((req) => req.url() === url + '/api/studio' && req.postDataJSON().action === action)
+        page.waitForRequest(
+          (req) => req.url() === url + '/api/studio' && req.postDataJSON().action === action,
+        )
       assert.equal(await finalReviewCheckbox.isChecked(), false)
       await titleField.fill('План тестовой задачи')
       await descriptionField.fill('Подготовить план тестовой задачи')
@@ -265,7 +281,10 @@ try {
       const manual = manualRequest.postDataJSON()
       assert.equal(manual.finalReview, false)
       assert.deepEqual(manual.roles, plan.roles)
-      await page.getByText('Ручная задача ' + width, { exact: true }).first().waitFor()
+      await page
+        .getByText('Ручная задача ' + width, { exact: true })
+        .first()
+        .waitFor()
       await press(button('Новая задача'))
       await titleField.fill('Ручная задача с приёмкой ' + width)
       await descriptionField.fill('Проверить ручную задачу с двумя участниками')
@@ -279,7 +298,10 @@ try {
       const review = reviewRequest.postDataJSON()
       assert.equal(review.finalReview, true)
       assert.deepEqual(review.roles, [...manual.roles, plan.planner])
-      await page.getByText('Ручная задача с приёмкой ' + width, { exact: true }).first().waitFor()
+      await page
+        .getByText('Ручная задача с приёмкой ' + width, { exact: true })
+        .first()
+        .waitFor()
       const reviewStep = page.locator('.stage').filter({
         has: page.getByText('Финальная приёмка · Только чтение', { exact: true }),
       })
@@ -454,9 +476,7 @@ try {
       const field = page.getByLabel('Задание и критерии приёмки')
       await field.fill('Черновик для проверки запуска')
       await press(button('Запустить Ollama и Qwen'))
-      await page
-        .getByText('Ollama в сети · Qwen ответила · studio-qwen:7b')
-        .waitFor({ timeout: 190000 })
+      await page.getByText('Ollama в сети · Qwen ответила · studio-qwen:7b').waitFor({ timeout: 190000 })
       assert.equal(await field.inputValue(), 'Черновик для проверки запуска')
       await check('Запуск Qwen')
     }

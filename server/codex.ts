@@ -30,19 +30,27 @@ type Cursor = {
 const realpath = promisify(resolvePath)
 const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 export function normalizeCodexLimits(payload: any) {
-  const raw = payload?.rate_limits ?? payload?.rateLimits ?? payload?.info?.rate_limits ?? payload?.info?.rateLimits
+  const raw =
+    payload?.rate_limits ?? payload?.rateLimits ?? payload?.info?.rate_limits ?? payload?.info?.rateLimits
   if (!raw) return undefined
   const normalizeWindow = (w: any) => {
     if (!w) return undefined
     const used = w.used_percent ?? w.usedPercent
     if (typeof used !== 'number') return undefined
-    return { used_percent: used, window_minutes: count(w.window_minutes ?? w.windowMinutes), resets_at: count(w.resets_at ?? w.resetsAt) }
+    return {
+      used_percent: used,
+      window_minutes: count(w.window_minutes ?? w.windowMinutes),
+      resets_at: count(w.resets_at ?? w.resetsAt),
+    }
   }
   const limits = {
     plan_type: id(raw.plan_type ?? raw.planType),
     primary: normalizeWindow(raw.primary),
     secondary: normalizeWindow(raw.secondary),
-    credits: raw.credits && /^\d+(\.\d+)?$/.test(String(raw.credits.balance)) ? { balance: String(raw.credits.balance) } : undefined,
+    credits:
+      raw.credits && /^\d+(\.\d+)?$/.test(String(raw.credits.balance))
+        ? { balance: String(raw.credits.balance) }
+        : undefined,
   }
   return limits.primary || limits.secondary || limits.credits ? limits : undefined
 }
@@ -109,8 +117,12 @@ export function createCollector(
     const a = record.payload
     const ms = Date.parse(record.timestamp)
     if (!a || !Number.isFinite(ms)) return
-    if (accountOnly && record.type !== 'token_usage_record' &&
-        !(record.type === 'event_msg' && a.type === 'token_count')) return
+    if (
+      accountOnly &&
+      record.type !== 'token_usage_record' &&
+      !(record.type === 'event_msg' && a.type === 'token_count')
+    )
+      return
     const send = (type: string, title: string, extra: Partial<Event> = {}) => {
       const { session, parent, role, name, model, effort, task } = c
       emit(project.id, {

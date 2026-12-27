@@ -1,4 +1,5 @@
-import { channel, cloud } from '../workers'
+import { channel } from '../workers'
+import { providerDisclosure } from './studioFormat'
 import React, { useEffect, useMemo, useState } from 'react'
 import { Activity, Play, Clock3 } from 'lucide-react'
 import type { Job, Task } from '../shared'
@@ -92,10 +93,9 @@ export default function Center({
       .join('\n\n')
     if (
       confirm(
-        'Запустить независимые задачи одновременно? ' +
-          (group.some(cloud)
-            ? 'Этапы GPT используют лимит Codex и получают контекст задачи. '
-            : 'Все задачи выполняются локально. ') +
+        'Запустить независимые задачи одновременно?\n' +
+          providerDisclosure(group) +
+          '\n' +
           'Остановка не отменяет изменения.\n\n' +
           list,
       )

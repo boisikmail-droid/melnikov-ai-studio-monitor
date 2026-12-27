@@ -2,8 +2,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import type { Project, Task } from '../shared.ts'
 const run = promisify(execFile)
+export const monitorRoot = fileURLToPath(new URL('../', import.meta.url))
+export const staticRoot = path.join(monitorRoot, 'dist')
 export const ignored =
   /(^|[\\/])(\.git|node_modules|dist|build|target|out|coverage|\.next|\.venv|vendor|\.cache|__pycache__|\.idea|\.turbo|tmp|temp|\.env[^\\/]*|[^\\/]*\.(?:tmp|swp|log|pem|key|pfx)|~[^\\/]*)($|[\\/])/i
 export function redact(s: string) {
@@ -25,6 +28,15 @@ export function local(s: unknown) {
   const dir = fs.realpathSync(s)
   if (dir === path.parse(dir).root || dir.startsWith('\\\\') || !fs.statSync(dir).isDirectory()) throw Error()
   return dir
+}
+// На Windows native relative учитывает регистр и оба разделителя;
+// на POSIX сохраняет регистр и не путает обратную косую черту с разделителем.
+export function pathsOverlap(a: string, b: string) {
+  const contains = (parent: string, child: string) => {
+    const r = path.relative(parent, child)
+    return r === '' || (r !== '..' && !r.startsWith('..' + path.sep) && !path.isAbsolute(r))
+  }
+  return contains(a, b) || contains(b, a)
 }
 function inside(root: string, f: string) {
   const name = path.join(root, f)
@@ -86,7 +98,9 @@ export function inspect(p: Project): Project {
   }
   const mapping = read(root, 'docs/MONITOR.json')
   if (mapping) docs.MONITOR = redact(mapping)
-  const roleDir = fs.existsSync(path.join(root, '.ai-studio', 'agents')) ? '.ai-studio/agents' : '.codex/agents'
+  const roleDir = fs.existsSync(path.join(root, '.ai-studio', 'agents'))
+    ? '.ai-studio/agents'
+    : '.codex/agents'
   for (const x of list(root, roleDir)
     .filter((x) => x.isFile() && x.name.endsWith('.toml'))
     .slice(0, 100)) {

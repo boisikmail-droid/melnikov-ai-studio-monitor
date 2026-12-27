@@ -10,7 +10,13 @@ export default function AgentBuilder({ state, post }: Props) {
   const [models, setModels] = useState<Record<string, string[]>>({})
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
-  const [form, setForm] = useState({ person: '', roleId: 'dev', provider: 'qwen', model: '', instruction: '' })
+  const [form, setForm] = useState({
+    person: '',
+    roleId: 'dev',
+    provider: 'qwen',
+    model: '',
+    instruction: '',
+  })
   const roles = studio?.roles || []
   const role = roles.find((item) => item.id === form.roleId)
   useEffect(() => {
@@ -24,13 +30,14 @@ export default function AgentBuilder({ state, post }: Props) {
     }
   }, [])
   const modelOptions = useMemo(() => models[form.provider] || [], [models, form.provider])
-  const providerHelp = form.provider === 'kimi'
-    ? 'Kimi · API — запросы к Moonshot Coding API.'
-    : form.provider === 'kimi-code'
-      ? 'Kimi Code · CLI — локальный Kimi Code через подписку CLI.'
-      : form.provider === 'qwen'
-        ? 'Qwen — локальная модель Ollama.'
-        : 'GPT — локальный Codex App Server.'
+  const providerHelp =
+    form.provider === 'kimi'
+      ? 'Kimi · API — запросы к Moonshot Coding API.'
+      : form.provider === 'kimi-code'
+        ? 'Kimi Code · CLI — локальный Kimi Code через подписку CLI.'
+        : form.provider === 'qwen'
+          ? 'Qwen — локальная модель Ollama.'
+          : 'GPT — локальный Codex App Server.'
   if (!studio) return null
   const reset = () => {
     setSelected(undefined)
@@ -83,35 +90,105 @@ export default function AgentBuilder({ state, post }: Props) {
           </div>
           {!selected && <Bot />}
         </div>
-        {!studio.control && <p className="warning">Для создания и редактирования агентов откройте приложение через start.bat.</p>}
+        {!studio.control && (
+          <p className="warning">
+            Для создания и редактирования агентов откройте приложение через start.bat.
+          </p>
+        )}
         {studio.control && (
           <form className="stack" onSubmit={save}>
             <div className="formGrid">
-              <label>Имя агента<input required maxLength={64} value={form.person} onChange={(e) => setForm({ ...form, person: e.target.value })} placeholder="Например, Олег" /></label>
-              <label>Роль
-                <select value={form.roleId} onChange={(e) => { const next = roles.find((item) => item.id === e.target.value); setForm({ ...form, roleId: e.target.value, instruction: selected ? form.instruction : next?.instruction || '' }) }}>
-                  {roles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              <label>
+                Имя агента
+                <input
+                  required
+                  maxLength={64}
+                  value={form.person}
+                  onChange={(e) => setForm({ ...form, person: e.target.value })}
+                  placeholder="Например, Олег"
+                />
+              </label>
+              <label>
+                Роль
+                <select
+                  value={form.roleId}
+                  onChange={(e) => {
+                    const next = roles.find((item) => item.id === e.target.value)
+                    setForm({
+                      ...form,
+                      roleId: e.target.value,
+                      instruction: selected ? form.instruction : next?.instruction || '',
+                    })
+                  }}
+                >
+                  {roles.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
                 </select>
               </label>
-              <label>Движок
-                <select value={form.provider} onChange={(e) => setForm({ ...form, provider: e.target.value, model: '' })}>
-                  {providers.map((item) => <option key={item} value={item}>{sourceName[item]}</option>)}
+              <label>
+                Движок
+                <select
+                  value={form.provider}
+                  onChange={(e) => setForm({ ...form, provider: e.target.value, model: '' })}
+                >
+                  {providers.map((item) => (
+                    <option key={item} value={item}>
+                      {sourceName[item]}
+                    </option>
+                  ))}
                 </select>
                 <small className="muted">{providerHelp}</small>
               </label>
-              <label>Модель
-                <select value={modelOptions.includes(form.model) ? form.model : ''} disabled={!modelOptions.length} onChange={(e) => setForm({ ...form, model: e.target.value })}>
-                  <option value="">{modelOptions.length ? 'Выберите доступную модель' : 'Нет автоматического списка'}</option>
-                  {modelOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+              <label>
+                Модель
+                <select
+                  value={modelOptions.includes(form.model) ? form.model : ''}
+                  disabled={!modelOptions.length}
+                  onChange={(e) => setForm({ ...form, model: e.target.value })}
+                >
+                  <option value="">
+                    {modelOptions.length ? 'Выберите доступную модель' : 'Нет автоматического списка'}
+                  </option>
+                  {modelOptions.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
                 </select>
-                <input value={modelOptions.includes(form.model) ? '' : form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder={modelOptions.length ? 'Или укажите модель вручную' : 'Укажите модель вручную'} />
-                <small className="muted">{modelOptions.length ? 'Список получен из текущей конфигурации.' : 'Автоматический список для этого движка недоступен.'}</small>
+                <input
+                  value={modelOptions.includes(form.model) ? '' : form.model}
+                  onChange={(e) => setForm({ ...form, model: e.target.value })}
+                  placeholder={modelOptions.length ? 'Или укажите модель вручную' : 'Укажите модель вручную'}
+                />
+                <small className="muted">
+                  {modelOptions.length
+                    ? 'Список получен из текущей конфигурации.'
+                    : 'Автоматический список для этого движка недоступен.'}
+                </small>
               </label>
             </div>
-            <label>Инструкции агента<textarea required value={form.instruction || role?.instruction || ''} onChange={(e) => setForm({ ...form, instruction: e.target.value })} rows={6} /></label>
+            <label>
+              Инструкции агента
+              <textarea
+                required
+                value={form.instruction || role?.instruction || ''}
+                onChange={(e) => setForm({ ...form, instruction: e.target.value })}
+                rows={6}
+              />
+            </label>
             <div className="row wrap">
-              <button className="primary" disabled={busy}><Plus />{selected ? 'Сохранить агента' : 'Создать агента'}</button>
-              {selected && <button type="button" onClick={reset}>Отмена</button>}
+              <button className="primary" disabled={busy}>
+                <Plus />
+                {selected ? 'Сохранить агента' : 'Создать агента'}
+              </button>
+              {selected && (
+                <button type="button" onClick={reset}>
+                  Отмена
+                </button>
+              )}
               {message && <span className="danger">{message}</span>}
             </div>
           </form>
@@ -120,12 +197,36 @@ export default function AgentBuilder({ state, post }: Props) {
       <section className="agentCards">
         {(studio.agents || []).map((agent) => (
           <article className="panel stack" key={agent.id}>
-            <div className="row spread"><div><h2>{agent.person}</h2><p className="muted">{agent.name} · {sourceName[agent.provider]}{agent.preferredModel ? ` · ${agent.preferredModel}` : ''}</p></div><Bot /></div>
+            <div className="row spread">
+              <div>
+                <h2>{agent.person}</h2>
+                <p className="muted">
+                  {agent.name} · {sourceName[agent.provider]}
+                  {agent.preferredModel ? ` · ${agent.preferredModel}` : ''}
+                </p>
+              </div>
+              <Bot />
+            </div>
             <pre className="agentInstruction">{agent.instruction}</pre>
-            <div className="row wrap"><button onClick={() => edit(agent)}><Pencil />Изменить</button><button onClick={() => navigator.clipboard.writeText(agent.instruction)}><Copy />Копировать инструкции</button><button className="danger" onClick={() => void remove(agent)}><Trash2 />Удалить</button></div>
+            <div className="row wrap">
+              <button onClick={() => edit(agent)}>
+                <Pencil />
+                Изменить
+              </button>
+              <button onClick={() => navigator.clipboard.writeText(agent.instruction)}>
+                <Copy />
+                Копировать инструкции
+              </button>
+              <button className="danger" onClick={() => void remove(agent)}>
+                <Trash2 />
+                Удалить
+              </button>
+            </div>
           </article>
         ))}
-        {!studio.agents?.length && <div className="panel muted">Пока нет собственных агентов. Создайте первого выше.</div>}
+        {!studio.agents?.length && (
+          <div className="panel muted">Пока нет собственных агентов. Создайте первого выше.</div>
+        )}
       </section>
     </div>
   )

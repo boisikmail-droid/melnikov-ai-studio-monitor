@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   Activity,
@@ -46,7 +46,7 @@ import { WorkNow } from './WorkNow'
 import Studio from './Studio'
 import { Picker, People } from './People'
 import './style.css'
-import { attach } from './links'
+import { useMonitor } from './useMonitor'
 
 const icons = [
   PanelsTopLeft,
@@ -67,115 +67,6 @@ const eventText = (e: Row) => [e.title, e.session, e.file, e.name, e.role, e.tas
 const route = () => {
   const [index, project = ''] = location.hash.slice(1).split('/')
   return { page: pages[Number(index)] || pages[0], project, compose: history.state?.compose === true }
-}
-async function request(path: string, data?: unknown, signal?: AbortSignal) {
-  const response = await fetch(path, {
-    method: data === undefined ? 'GET' : 'POST',
-    signal,
-    headers: {
-      'X-Monitor': '1',
-      'Content-Type': 'application/json',
-      'X-Studio': sessionStorage.getItem('studio-control') || '',
-    },
-    body: JSON.stringify(data),
-  })
-  const json = await response.json()
-  if (!response.ok) throw new Error(json.error || 'Ошибка локального сервера')
-  return json
-}
-
-function useMonitor() {
-  const [state, setState] = useState<State>()
-  const [online, setOnline] = useState(false)
-  const [error, setError] = useState('')
-  const [last, setLast] = useState('')
-  const refresh = useRef<() => Promise<void>>(async () => {})
-  useEffect(() => {
-    const stream = new EventSource('/api/live')
-    const control = new AbortController()
-    let active: Promise<void> | undefined
-    let again = false
-    let previous: State | undefined
-    let high = 0
-    const seen = new Set<string>()
-    const load = async () => {
-      do {
-        again = false
-        try {
-          const next: State = await request('/api/sync', { after: high }, control.signal)
-          const delta = next.events
-          if (previous && previous.events.length + delta.length === next.count) {
-            next.events = delta.length ? [...delta, ...previous.events] : previous.events
-          } else if (delta.length !== next.count) {
-            let before = Number.MAX_SAFE_INTEGER
-            const history: Row[] = []
-            do {
-              const part: Row[] = await request('/api/history', { before }, control.signal)
-              history.push(...part)
-              if (part.length < 2000) break
-              before = part.at(-1)!.id
-            } while (!control.signal.aborted)
-            next.events = history
-          }
-          if (next.events !== previous?.events) {
-            next.events.sort((a, b) => b.time.localeCompare(a.time) || b.id - a.id)
-            high = next.events.reduce((n, e) => Math.max(n, e.id), 0)
-          }
-          for (const e of alerts(next).slice(0, 100)) {
-            if (
-              previous &&
-              next.settings.desktop &&
-              !seen.has(e.key) &&
-              'Notification' in window &&
-              Notification.permission === 'granted'
-            ) {
-              try {
-                new Notification('Melnikov AI Studio Monitor', { body: e.title, tag: e.key })
-              } catch {}
-            }
-            seen.add(e.key)
-          }
-          previous = next
-          setState(attach(next))
-          setLast(new Date().toLocaleTimeString('ru-RU'))
-          setOnline(stream.readyState === EventSource.OPEN)
-        } catch {
-          if (!control.signal.aborted) setOnline(false)
-        }
-      } while (again && !control.signal.aborted)
-      active = undefined
-    }
-    const update = () => {
-      if (active) again = true
-      return (active ??= load())
-    }
-    refresh.current = update
-    stream.onopen = update
-    stream.onmessage = update
-    stream.addEventListener('update', update)
-    stream.onerror = () => setOnline(false)
-    void update()
-    const retry = setInterval(() => {
-      if (stream.readyState !== EventSource.OPEN) void update()
-    }, 15000)
-    return () => {
-      control.abort()
-      stream.close()
-      clearInterval(retry)
-    }
-  }, [])
-  const post: Props['post'] = async (path, data) => {
-    try {
-      setError('')
-      const result = await request(path, data)
-      await refresh.current()
-      return result
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Не удалось сохранить')
-      throw e
-    }
-  }
-  return { state, post, online, last, error, setError, refresh }
 }
 
 type Modal = 'add' | 'menu' | 'find' | { kind: 'edit' | 'remove'; p: Project } | { kind: 'event'; e: Row }
@@ -246,7 +137,11 @@ function Editor({
           const form = Object.fromEntries(new FormData(e.currentTarget))
           const action = remove ? 'remove' : p ? 'project' : createNew ? 'create-project' : 'add'
           void submit(action, {
-            ...(p ? { id: p.id, ...form } : createNew ? { parent: String(form.parent || '').trim(), name: String(form.projectName || '').trim() } : { path: path.trim() }),
+            ...(p
+              ? { id: p.id, ...form }
+              : createNew
+                ? { parent: String(form.parent || '').trim(), name: String(form.projectName || '').trim() }
+                : { path: path.trim() }),
             ...(studio?.control && !remove ? { members } : {}),
           })
         }}
@@ -275,12 +170,74 @@ function Editor({
           </>
         ) : (
           <>
-            <div className="tabs"><button type="button" className={!createNew ? 'active' : ''} onClick={() => setCreateNew(false)}>Подключить папку</button><button type="button" className={createNew ? 'active' : ''} onClick={() => setCreateNew(true)}>Создать проект</button></div>
-            {createNew ? <div className="formGrid"><label>Родительская папка<input name="parent" required placeholder="C:\Projects" /></label><label>Имя директории<input name="projectName" required maxLength={80} placeholder="my-app" /></label></div> : <>
-              <label>Путь к папке<input name="path" placeholder="C:\Projects\my-app" required value={path} onChange={(e) => { setPath(e.target.value); setFound(undefined) }} /></label>
-              <button type="button" disabled={busy || !path.trim()} onClick={() => submit('discover', { path: path.trim() })}><FolderOpen />Найти проекты в папке</button>
-              {found && <div className="results">{found.length ? found.map((v) => <button type="button" key={v} onClick={() => { setPath(v); setFound(undefined) }}>{v}</button>) : <span className="muted">Проекты не найдены</span>}</div>}
-            </>}
+            <div className="tabs">
+              <button
+                type="button"
+                className={!createNew ? 'active' : ''}
+                onClick={() => setCreateNew(false)}
+              >
+                Подключить папку
+              </button>
+              <button type="button" className={createNew ? 'active' : ''} onClick={() => setCreateNew(true)}>
+                Создать проект
+              </button>
+            </div>
+            {createNew ? (
+              <div className="formGrid">
+                <label>
+                  Родительская папка
+                  <input name="parent" required placeholder="C:\Projects" />
+                </label>
+                <label>
+                  Имя директории
+                  <input name="projectName" required maxLength={80} placeholder="my-app" />
+                </label>
+              </div>
+            ) : (
+              <>
+                <label>
+                  Путь к папке
+                  <input
+                    name="path"
+                    placeholder="C:\Projects\my-app"
+                    required
+                    value={path}
+                    onChange={(e) => {
+                      setPath(e.target.value)
+                      setFound(undefined)
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={busy || !path.trim()}
+                  onClick={() => submit('discover', { path: path.trim() })}
+                >
+                  <FolderOpen />
+                  Найти проекты в папке
+                </button>
+                {found && (
+                  <div className="results">
+                    {found.length ? (
+                      found.map((v) => (
+                        <button
+                          type="button"
+                          key={v}
+                          onClick={() => {
+                            setPath(v)
+                            setFound(undefined)
+                          }}
+                        >
+                          {v}
+                        </button>
+                      ))
+                    ) : (
+                      <span className="muted">Проекты не найдены</span>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
           </>
         )}
         {!remove && studio?.control && <Picker studio={studio} ids={members} change={change} />}
@@ -294,7 +251,15 @@ function Editor({
             Отмена
           </button>
           <button className={remove ? 'danger' : 'primary'} disabled={busy}>
-            {busy ? 'Подождите…' : remove ? 'Убрать из монитора' : p ? 'Сохранить' : createNew ? 'Создать проект' : 'Подключить'}
+            {busy
+              ? 'Подождите…'
+              : remove
+                ? 'Убрать из монитора'
+                : p
+                  ? 'Сохранить'
+                  : createNew
+                    ? 'Создать проект'
+                    : 'Подключить'}
           </button>
         </div>
       </form>

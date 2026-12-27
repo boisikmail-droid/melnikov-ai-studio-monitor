@@ -44,7 +44,9 @@ export function workers(roles: StudioRole[], custom: StudioAgent[] = []) {
 }
 export const initialTeam = ['qwen:lead', 'qwen:dev']
 export function channel(job: Job) {
-  const sources = new Set<Provider>((job.steps.map((s) => s.provider || job.provider || 'codex') as Provider[]) || ['codex'])
+  const sources = new Set<Provider>(
+    (job.steps.map((s) => s.provider || job.provider || 'codex') as Provider[]) || ['codex'],
+  )
   const list = [...sources]
   return list.length > 1
     ? list.map((s) => sourceName[s]).join(' + ')

@@ -43,16 +43,58 @@ function fixture(
     description: 'Сложить числа',
   }
   const { id } = studio.command(data) as { id: string }
-  return { studio, id, data, open, events, db }
+  return { studio, id, data, open, events, db, store }
 }
+
+test('Активная задача удерживает исходную папку, смена пути блокирует конфликтующий запуск', async (t) => {
+  const { studio, data, store } = fixture(t, async (opt) => {
+    await new Promise<void>((resolve) => opt.signal.addEventListener('abort', () => resolve()))
+    return 'Прервано'
+  })
+  const a = (studio.command({ ...data, project: 'server', roles: ['dev'] }) as { id: string }).id
+  const b = (studio.command({ ...data, project: 'client', roles: ['dev'] }) as { id: string }).id
+  studio.command({ action: 'run', id: a, confirm: true })
+  store.projects.get('server')!.path = store.projects.get('client')!.path
+  assert.throws(() => studio.command({ action: 'run', id: b, confirm: true }), /пересекаются/)
+  studio.command({ action: 'stop', id: a })
+  await setImmediate()
+  assert.equal(studio.running(), 0)
+})
+
+test('Следующий этап активной задачи не получает изменённую папку', async (t) => {
+  let calls = 0
+  const f = fixture(t, async () => {
+    calls++
+    f.store.projects.get('one')!.path = f.store.projects.get('client')!.path
+    return 'Прочитано'
+  })
+  f.studio.command({ action: 'run', id: f.id, confirm: true })
+  for (let i = 0; i < 5; i++) await setImmediate()
+  const job = f.studio.snapshot().jobs.find((j) => j.id === f.id)!
+  assert.equal(calls, 1)
+  assert.equal(job.status, 'Ошибка')
+  assert.match(job.error || '', /Путь активного проекта изменён/)
+})
 
 test('Каталог ролей мигрирует новые встроенные роли в существующую базу', () => {
   const db = new DatabaseSync(':memory:')
-  db.exec("CREATE TABLE projects(id TEXT PRIMARY KEY);INSERT INTO projects VALUES('one');CREATE TABLE studio_roles(id TEXT PRIMARY KEY,data TEXT);INSERT INTO studio_roles VALUES('lead', '{\"id\":\"lead\",\"name\":\"Старый руководитель\",\"write\":false,\"instruction\":\"Старая инструкция\"}')")
-  const studio = createStudio({ db, projects: new Map([['one', { id: 'one', path: process.cwd() }]]), emit() {} } as any, () => {}, async () => '')
+  db.exec(
+    'CREATE TABLE projects(id TEXT PRIMARY KEY);INSERT INTO projects VALUES(\'one\');CREATE TABLE studio_roles(id TEXT PRIMARY KEY,data TEXT);INSERT INTO studio_roles VALUES(\'lead\', \'{"id":"lead","name":"Старый руководитель","write":false,"instruction":"Старая инструкция"}\')',
+  )
+  const studio = createStudio(
+    { db, projects: new Map([['one', { id: 'one', path: process.cwd() }]]), emit() {} } as any,
+    () => {},
+    async () => '',
+  )
   const roles = studio.snapshot().roles
-  assert.equal(roles.some((role) => role.id === 'fullstack' && role.name === 'Фуллстек-разработчик'), true)
-  assert.equal(roles.some((role) => role.id === 'docs' && role.name === 'Документатор'), true)
+  assert.equal(
+    roles.some((role) => role.id === 'fullstack' && role.name === 'Фуллстек-разработчик'),
+    true,
+  )
+  assert.equal(
+    roles.some((role) => role.id === 'docs' && role.name === 'Документатор'),
+    true,
+  )
   assert.equal(roles.find((role) => role.id === 'lead')?.name, 'Старый руководитель')
   studio.close()
   db.close()
@@ -90,6 +132,243 @@ test('Порядок, минимальные права, замороженны�
   studio.command({ action: 'accept', id })
   assert.equal(open().snapshot().jobs[0].status, 'Готово')
   assert.throws(() => studio.command({ action: 'run', id, confirm: true }))
+})
+
+test('ECO не принимает фиктивное событие записи и успешный tsc без вердикта', async (t) => {
+  let calls = 0
+  const { studio, data } = fixture(
+    t,
+    async (opt) => {
+      calls++
+      opt.report({ type: 'start', title: 'Старт', session: 'eco-' + calls })
+      if (opt.write) opt.report({ type: 'file', title: 'Изменение файла', file: 'sample.ts' })
+      return 'Готово'
+    },
+    process.cwd(),
+    async () => '',
+  )
+  const { id } = studio.command({
+    ...data,
+    roles: ['dev', 'qa'],
+    mode: 'ECO',
+    finalReview: true,
+  }) as { id: string }
+  studio.command({ action: 'run', id, confirm: true })
+  await setImmediate()
+  const job = studio.snapshot().jobs.find((item) => item.id === id)!
+  assert.equal(calls, 3)
+  assert.equal(job.status, 'Заблокировано')
+  assert.match(job.steps.at(-1)?.result || '', /^БЛОКИРОВКА/)
+  assert.deepEqual(job.steps[0].files, ['sample.ts'])
+})
+
+test('Доработка очищает факты, а остановка проверки освобождает очередь', async (t) => {
+  let attempts = 0
+  let checks = 0
+  const { studio, id } = fixture(
+    t,
+    async (opt) => {
+      if (opt.write && !attempts++) {
+        opt.report({ type: 'file', title: 'Файл', file: 'old.ts' })
+        opt.report({ type: 'test', title: 'npm test', check: 'npm test · код 1' })
+      }
+      return 'Отчёт'
+    },
+    process.cwd(),
+    async (signal) => {
+      if (++checks === 1) return 'TS error'
+      if (checks === 2) {
+        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()))
+        signal.throwIfAborted()
+      }
+      return ''
+    },
+  )
+  const run = { action: 'run', id, confirm: true }
+  studio.command(run)
+  await setImmediate()
+  const step = studio.snapshot().jobs[0].steps[1]
+  assert.ok(step.checkpoint?.checks.includes('npm test · код 1'))
+  studio.command({ ...run, note: 'Исправить' })
+  await setImmediate()
+  assert.equal(step.checkpoint, undefined)
+  studio.command({ action: 'stop', id })
+  await setImmediate()
+  assert.equal(studio.running(), 0)
+  assert.equal(studio.snapshot().jobs[0].status, 'Прервано')
+  studio.command(run)
+  await setImmediate()
+  assert.deepEqual(step.files, undefined)
+  assert.deepEqual(step.checks, ['TypeScript — пройдено'])
+  assert.deepEqual(studio.snapshot().jobs[0].steps[1].checkpoint?.files, [])
+})
+
+test('ECO сохраняет выбранную модель и не сокращает составную задачу или доработку', async (t) => {
+  const calls: unknown[] = []
+  const { studio, data } = fixture(t, async (opt) => {
+    calls.push([opt.model, opt.simple])
+    return 'Отчёт'
+  })
+  studio.command({
+    action: 'role',
+    id: 'dev',
+    name: 'Разработчик',
+    instruction: 'Проверь результат',
+    write: true,
+    preferredModel: 'selected-model',
+  })
+  studio.command({ action: 'team', project: 'one', roles: ['codex:dev', 'qwen:dev'] })
+  const { id } = studio.command({
+    ...data,
+    mode: 'ECO',
+    provider: 'codex',
+    roles: ['codex:dev'],
+    title: 'Цвет',
+    description: 'Измени цвет во всех файлах',
+  }) as { id: string }
+  studio.command({ action: 'run', id, confirm: true })
+  await setImmediate()
+  studio.command({ action: 'run', id, confirm: true, note: 'Добавь тесты' })
+  await setImmediate()
+  assert.deepEqual(calls, [
+    ['selected-model', false],
+    ['selected-model', false],
+  ])
+})
+
+test('Одна правка Qwen запрещает запись другого текста даже в нужный файл', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'studio-guard-')))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'page.txt')
+  fs.writeFileSync(file, 'OLD')
+  const { studio, data } = fixture(
+    t,
+    async () => {
+      throw Error('cloud')
+    },
+    dir,
+  )
+  let turns = 0
+  t.mock.method(globalThis, 'fetch', async (url: any) => {
+    if (String(url).endsWith('/show'))
+      return Response.json({ details: { family: 'qwen' }, capabilities: ['completion'] })
+    const action = ++turns % 2 ? 'read' : 'replace'
+    return Response.json({
+      message: {
+        content: JSON.stringify({
+          action,
+          path: 'page.txt',
+          find: 'OLD',
+          text: turns === 2 ? 'WRONG' : 'NEW',
+        }),
+      },
+    })
+  })
+  for (const status of ['Заблокировано', 'На проверке', 'На проверке']) {
+    const { id } = studio.command({
+      ...data,
+      title: 'Одна правка',
+      mode: 'ECO',
+      roles: ['dev'],
+      provider: 'qwen',
+      description: 'В файле page.txt замени строку «OLD» на «NEW»',
+    }) as { id: string }
+    studio.command({ action: 'run', id, confirm: true })
+    await setImmediate()
+    const job = studio.snapshot().jobs.find((j) => j.id === id)!
+    assert.equal(job.status, status, job.error)
+    assert.equal(fs.readFileSync(file, 'utf8'), status === 'Заблокировано' ? 'OLD' : 'NEW')
+  }
+  assert.equal(turns, 4)
+})
+
+test('Точная ECO-замена сверяет весь файл, повтор не вызывает выбранную модель', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'studio-proof-')))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'page.txt')
+  const before = 'one\r\nOLD\r\nthree'
+  const after = 'one\r\nNEW\r\nthree'
+  let calls = 0
+  const { studio, data } = fixture(
+    t,
+    async (opt) => {
+      calls++
+      assert.equal(opt.simple, true)
+      assert.equal(opt.write, false)
+      assert.match(opt.prompt, /ПОДТВЕРЖДАЮ ЗАМЕНУ/)
+      if (calls === 1) return 'ПОДТВЕРЖДАЮ ЗАМЕНУ'
+      if (calls === 3) {
+        fs.writeFileSync(file, before + ' extra')
+        return 'ПОДТВЕРЖДАЮ ЗАМЕНУ'
+      }
+      return 'Выполнено'
+    },
+    dir,
+  )
+  const run = async () => {
+    const { id } = studio.command({
+      ...data,
+      title: 'Одна правка',
+      mode: 'ECO',
+      roles: ['dev'],
+      description: 'В файле page.txt замени строку «OLD» на «NEW»',
+    }) as { id: string }
+    studio.command({ action: 'run', id, confirm: true })
+    await setImmediate()
+    return studio.snapshot().jobs.find((j) => j.id === id)!
+  }
+  fs.writeFileSync(file, before)
+  assert.deepEqual((await run()).steps[0].checkpoint?.files, ['page.txt'])
+  assert.equal(fs.readFileSync(file, 'utf8'), after)
+  assert.match((await run()).steps[0].result!, /уже установлена/)
+  assert.equal(calls, 1)
+  fs.writeFileSync(file, before)
+  assert.equal((await run()).status, 'Заблокировано')
+  assert.equal((await run()).status, 'Ошибка')
+  assert.equal(fs.readFileSync(file, 'utf8'), before + ' extra')
+  fs.writeFileSync(file, 'OLD\nOLD')
+  assert.equal((await run()).status, 'Ошибка')
+  assert.equal(calls, 3)
+})
+
+test('Остановка приёмщика прерывает ECO, продолжение повторяет только приёмку', async (t) => {
+  let calls = 0
+  const { studio, data } = fixture(t, async (opt) => {
+    calls++
+    if (calls === 3) {
+      await new Promise<void>((resolve) => opt.signal.addEventListener('abort', () => resolve()))
+      opt.signal.throwIfAborted()
+    }
+    return 'ПРИНЯТО. Проверено'
+  })
+  const { id } = studio.command({ ...data, mode: 'ECO', roles: ['dev', 'qa'], finalReview: true }) as {
+    id: string
+  }
+  const run = { action: 'run', id, confirm: true }
+  studio.command(run)
+  await setImmediate()
+  studio.command({ action: 'stop', id })
+  await setImmediate()
+  const job = studio.snapshot().jobs.find((j) => j.id === id)!
+  assert.equal(job.status, 'Прервано')
+  assert.equal(studio.running(), 0)
+  studio.command(run)
+  await setImmediate()
+  assert.equal(job.status, 'Готово')
+  assert.deepEqual(
+    job.steps.map((s) => s.attempt),
+    [1, 1, 2],
+  )
+})
+
+test('Противоречивый вердикт не завершает задачу', async (t) => {
+  const { studio, data } = fixture(t, async (opt) =>
+    opt.prompt.includes('итоговую приёмку') ? 'ПРИНЯТО частично. БЛОКИРОВКА' : 'OK',
+  )
+  const { id } = studio.command({ ...data, roles: ['dev', 'qa'], finalReview: true }) as { id: string }
+  studio.command({ action: 'run', id, confirm: true })
+  await setImmediate()
+  assert.equal(studio.snapshot().jobs.find((j) => j.id === id)?.status, 'Заблокировано')
 })
 test('Остановка, продолжение с прерванного этапа и возврат разработчику', async (t) => {
   let n = 0
@@ -156,6 +435,52 @@ test('Проверка всей группы до запуска, паралле
   studio.command({ action: 'stop', id: b })
   await setImmediate()
   assert.equal(studio.running(), 0)
+})
+test('Пересечение папок ловится при вложенном пути и не ловится у соседних папок', async (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'studio-nested-')))
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const parent = join(base, 'work'),
+    child = join(base, 'work', 'sub')
+  fs.mkdirSync(child, { recursive: true })
+  fs.mkdirSync(join(base, 'other'))
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec(
+    "CREATE TABLE projects(id TEXT PRIMARY KEY);INSERT INTO projects VALUES('parent'),('child'),('other')",
+  )
+  const events: Event[] = []
+  const store = {
+    db,
+    projects: new Map([
+      ['parent', { id: 'parent', path: parent }],
+      ['child', { id: 'child', path: child }],
+      ['other', { id: 'other', path: join(base, 'other') }],
+    ]),
+    emit: (_: string, e: Event) => events.push(e),
+  }
+  const studio = createStudio(
+    store as any,
+    () => {},
+    async () => '',
+    async () => '',
+  )
+  const make = (project: string) =>
+    (
+      studio.command({
+        action: 'create',
+        project,
+        roles: ['dev'],
+        title: 'Запись',
+        description: 'Сложить числа',
+      }) as { id: string }
+    ).id
+  const a = make('parent'),
+    b = make('child'),
+    c = make('other')
+  assert.throws(() => studio.command({ action: 'parallel', ids: [a, b], confirm: true }), /пересекаются/)
+  studio.command({ action: 'parallel', ids: [a, c], confirm: true })
+  studio.close()
+  await setImmediate()
 })
 test('Совместное чтение, верхний предел и запрет записи во время чтения', async (t) => {
   const { studio, id, data } = fixture(t, async (opt) => {
@@ -585,14 +910,24 @@ test('Отдельно выбранный руководитель состав�
   )
   const roles = ['codex:lead', 'codex:qa', 'codex:review']
   studio.command({ action: 'team', project: 'one', roles })
-  const { id } = studio.command({ ...data, action: 'plan', confirm: true, roles: roles.slice(1), planner: roles[0], provider: 'codex' }) as {
+  const { id } = studio.command({
+    ...data,
+    action: 'plan',
+    confirm: true,
+    roles: roles.slice(1),
+    planner: roles[0],
+    provider: 'codex',
+  }) as {
     id: string
   }
   await setImmediate()
   const current = () => studio.snapshot().jobs.find((j) => j.id === id)!
   assert.equal(current().status, 'На утверждении')
   assert.equal(n, 1)
-  assert.deepEqual(current().steps.map((s) => s.roleId), ['lead', 'qa', 'review'])
+  assert.deepEqual(
+    current().steps.map((s) => s.roleId),
+    ['lead', 'qa', 'review'],
+  )
   studio.command({ action: 'approve', confirm: true, id, revision: current().plan!.revision })
   await setImmediate()
   assert.equal(current().status, 'На проверке')
@@ -619,7 +954,10 @@ test('Старая незавершённая задача продолжает 
   studio.close()
   const reopened = open()
   const current = () => reopened.snapshot().jobs.find((j) => j.id === id)!
-  assert.deepEqual(current().steps.map((step) => step.id), ['qa'])
+  assert.deepEqual(
+    current().steps.map((step) => step.id),
+    ['qa'],
+  )
   assert.equal(current().priorSupervisionTokens, 10)
   reopened.command({ action: 'run', confirm: true, id })
   await setImmediate()
@@ -639,12 +977,20 @@ test('GPT планирует работу исполнителя Kimi Code в с
   const roles = ['kimi-code:dev']
   studio.command({ action: 'team', project: 'one', roles: [planner, ...roles] })
   const { id } = studio.command({
-    ...data, action: 'plan', confirm: true, roles, planner, provider: 'kimi-code',
+    ...data,
+    action: 'plan',
+    confirm: true,
+    roles,
+    planner,
+    provider: 'kimi-code',
   }) as { id: string }
   await setImmediate()
   const plan = studio.snapshot().jobs.find((j) => j.id === id)!
   assert.equal(plan.status, 'На утверждении', plan.error)
-  assert.deepEqual(plan.steps.map((step) => step.provider), ['codex', 'kimi-code'])
+  assert.deepEqual(
+    plan.steps.map((step) => step.provider),
+    ['codex', 'kimi-code'],
+  )
 })
 
 test('Первый агент возвращается один раз для итоговой приёмки без прав записи', async (t) => {
@@ -659,22 +1005,36 @@ test('Первый агент возвращается один раз для и
   await setImmediate()
   const job = studio.snapshot().jobs.find((j) => j.id === id)!
   assert.equal(job.status, 'Готово')
-  assert.deepEqual(job.steps.map((s) => s.id), ['lead', 'dev', 'lead'])
-  assert.deepEqual(calls.map((s) => s.write), [false, true, false])
+  assert.deepEqual(
+    job.steps.map((s) => s.id),
+    ['lead', 'dev', 'lead'],
+  )
+  assert.deepEqual(
+    calls.map((s) => s.write),
+    [false, true, false],
+  )
   assert.match(calls[2].prompt, /Отчёт с результатом/)
 })
 
 test('Финальная приёмка плана ждёт утверждения и требует явного вердикта', async (t) => {
   let runs = 0
   const { studio, data } = fixture(t, async () => {
-    if (++runs === 1) return JSON.stringify({
-      summary: 'План',
-      steps: [{ role: 'qa', task: 'Проверить', after: [] }, { role: 'review', task: 'Сверить', after: [] }],
-    })
+    if (++runs === 1)
+      return JSON.stringify({
+        summary: 'План',
+        steps: [
+          { role: 'qa', task: 'Проверить', after: [] },
+          { role: 'review', task: 'Сверить', after: [] },
+        ],
+      })
     return 'Отчёт без итогового вердикта'
   })
   const { id } = studio.command({
-    ...data, action: 'plan', confirm: true, roles: ['qa', 'review'], finalReview: true,
+    ...data,
+    action: 'plan',
+    confirm: true,
+    roles: ['qa', 'review'],
+    finalReview: true,
   }) as { id: string }
   await setImmediate()
   const current = () => studio.snapshot().jobs.find((j) => j.id === id)!

@@ -4,7 +4,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, rmdirSync,
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createStore } from '../server/store.ts'
+import { createStore, initialProject } from '../server/store.ts'
+import { pathsOverlap, staticRoot } from '../server/projects.ts'
+import { fileURLToPath } from 'node:url'
 
 function fixture(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'asm-store-')))
@@ -51,6 +53,54 @@ async function until(predicate: () => boolean) {
   }
   assert.fail('Изменение не зарегистрировано за 3 с')
 }
+
+test('История: диапазон ID, фактическое удаление по сроку и смена поколения при очистке', (t) => {
+  const f = fixture(t)
+  const s = f.open()
+  const a = s.add(f.a)
+  const b = s.add(f.b)
+  const stamp = Date.now()
+  function emit(project: string, key: string, time: number) {
+    s.emit(project, {
+      key,
+      time: new Date(time).toISOString(),
+      type: 'message',
+      title: key,
+      source: 'test',
+      session: '',
+    })
+  }
+  emit(a.id, 'old', stamp - 2 * 86400000)
+  emit(a.id, 'new', stamp)
+  emit(b.id, 'other', stamp)
+  const first = s.state(0)
+  assert.equal(first.count, 3)
+  const ids = first.events.map((e) => e.id)
+  assert.deepEqual(
+    s.history(ids[0], ids[2]).map((e) => e.id),
+    [ids[1]],
+  )
+  s.configure({ days: 1 })
+  s.remove(b.id)
+  const retained = s.state(0)
+  assert.equal(retained.count, 1)
+  assert.equal(retained.history.generation, first.history.generation)
+  assert.ok(retained.history.cutoff > stamp - 2 * 86400000)
+  s.clear()
+  assert.equal(s.state(0).count, 0)
+  assert.notEqual(s.state(0).history.generation, first.history.generation)
+})
+test('Настройки: синтетический ключ хранится без повреждения, публичные ответы маскируются', (t) => {
+  const f = fixture(t)
+  const s = f.open()
+  const key = 'sk-kimi-fake-key-for-local-test'
+  assert.equal(s.configure({ kimiKey: key }).kimiKey, '••••••')
+  assert.equal(s.preferences().kimiKey, key)
+  assert.equal(s.state().settings.kimiKey, '••••••')
+  assert.equal(s.configure({ kimiKey: '••••••' }).kimiKey, '••••••')
+  assert.equal(s.preferences().kimiKey, key)
+  assert.equal(f.open().preferences().kimiKey, key)
+})
 
 test('Два проекта, шаблон, дубликат, слежение за файлами, пауза и удаление без изменения файлов', async (t) => {
   const f = fixture(t)
@@ -131,10 +181,15 @@ test('Раздельные сессии, выключение полных те�
         line('event_msg', { type: 'user_message', message: 'DO_NOT_STORE' }) +
         line('token_usage_record', { thread_id: id, response_id: 'one', usage: { total_tokens: total } }) +
         line('event_msg', { type: 'turn_aborted' }) +
-        (id === 'unrelated' ? line('event_msg', { type: 'token_count', rate_limits: {
-          primary: { window_minutes: 300, used_percent: 8 },
-          secondary: { window_minutes: 10080, used_percent: 23 },
-        } }) : ''),
+        (id === 'unrelated'
+          ? line('event_msg', {
+              type: 'token_count',
+              rate_limits: {
+                primary: { window_minutes: 300, used_percent: 8 },
+                secondary: { window_minutes: 10080, used_percent: 23 },
+              },
+            })
+          : ''),
     )
   }
   seed('a', f.a, 10)
@@ -189,4 +244,44 @@ test('Истёкшие записи исчезают из базы и из уж�
   await s.tick()
   assert.equal(s.state().count, 0)
   assert.equal(s.state().events.length, 0)
+})
+
+test('Профиль, его родитель и дочерняя папка не подключаются как проект', (t) => {
+  const f = fixture(t)
+  const s = f.open()
+  // home = <root>/store, значит родитель <root> содержит профиль и не должен приниматься.
+  assert.throws(() => s.add(f.root))
+  assert.throws(() => s.add(f.home))
+  const child = join(f.home, 'nested')
+  mkdirSync(child)
+  assert.throws(() => s.add(child))
+  assert.throws(() => s.createProject(f.home, 'new-project'))
+  assert.equal(s.add(f.a)?.path, f.a)
+})
+test('Первое автоподключение только из корня монитора, не из чужого package.json', (t) => {
+  const f = fixture(t)
+  writeFileSync(join(f.a, 'package.json'), '{}')
+  const monitor = realpathSync(fileURLToPath(new URL('../', import.meta.url)))
+  assert.equal(initialProject(monitor), monitor)
+  assert.equal(initialProject(f.a), undefined)
+  assert.equal(initialProject(join(f.a, 'docs')), undefined)
+  const cwd = process.cwd()
+  try {
+    delete process.env.MONITOR_HOME
+    process.chdir(f.a)
+    const s = f.open()
+    assert.equal(s.projects.size, 0)
+    assert.equal(initialProject(process.cwd()), undefined)
+    assert.equal(staticRoot, join(monitor, 'dist'))
+  } finally {
+    process.chdir(cwd)
+    process.env.MONITOR_HOME = f.home
+  }
+})
+test('Пересечение путей учитывает границы папок и системные разделители', () => {
+  const root = process.platform === 'win32' ? 'C:\\Work' : '/Work'
+  assert.equal(pathsOverlap(root, join(root, 'sub')), true)
+  assert.equal(pathsOverlap(root, root + '2'), false)
+  if (process.platform === 'win32') assert.equal(pathsOverlap(root, 'c:/work/sub'), true)
+  else assert.equal(pathsOverlap(root, '/work/sub'), false)
 })

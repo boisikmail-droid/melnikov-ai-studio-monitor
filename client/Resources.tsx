@@ -342,9 +342,7 @@ function Limits({ row, total }: { row?: Pick<Row, 'time' | 'limits'>; total?: nu
         return (
           <div key={i} className="rs-window">
             <div className="rs-line">
-              <b>
-                {codexWindowName(w.window_minutes, i)}
-              </b>
+              <b>{codexWindowName(w.window_minutes, i)}</b>
               <span>{pct(w.used_percent)} использовано</span>
             </div>
             <progress value={w.used_percent} max={100} aria-label="Доля использованного лимита" />
@@ -617,24 +615,27 @@ export default function Resources({ state, events, projects, go, search }: Props
             <Activity /> Монитор<strong>{pct(system.self)} CPU</strong>
             <small>{fmt(system.rss / 2 ** 20)} МиБ RAM</small>
           </div>
-          <div
-            title="API Moonshot не сообщает остаток квоты подписки; показана наблюдаемая активность Kimi за сегодня."
-          >
+          <div title="API Moonshot не сообщает остаток квоты подписки; показана наблюдаемая активность Kimi за сегодня.">
             <Sparkles /> Kimi · сегодня
             <strong>{kimiRequests ? fmt(kimiRequests) + ' запросов' : '—'}</strong>
             <small>
               {kimiRequests
-                ? 'пик ' + fmt(kimiPeak) + '/ч' + (kimiStops ? ' · стопы ' + kimiStops : '') + ' · квоту не сообщает'
+                ? 'пик ' +
+                  fmt(kimiPeak) +
+                  '/ч' +
+                  (kimiStops ? ' · стопы ' + kimiStops : '') +
+                  ' · квоту не сообщает'
                 : 'нет данных'}
             </small>
           </div>
-          {system.gpus && system.gpus.map((gpu, i) => (
-            <div key={i}>
-              <span className="muted">GPU {i + 1}</span>
-              <strong>{pct(gpu.load)}</strong>
-              <small>{gpu.name}</small>
-            </div>
-          ))}
+          {system.gpus &&
+            system.gpus.map((gpu, i) => (
+              <div key={i}>
+                <span className="muted">GPU {i + 1}</span>
+                <strong>{pct(gpu.load)}</strong>
+                <small>{gpu.name}</small>
+              </div>
+            ))}
         </div>
         <div className="rs-pair">
           {[system.processes, system.ports].map((list, i) => (

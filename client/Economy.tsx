@@ -93,15 +93,7 @@ export function Suggestions({
   )
 }
 
-export default function Economy({
-  events,
-  jobs,
-  quota,
-}: {
-  events: Row[]
-  jobs: Job[]
-  quota?: KimiQuota
-}) {
+export default function Economy({ events, jobs, quota }: { events: Row[]; jobs: Job[]; quota?: KimiQuota }) {
   const [days, setDays] = useState(7)
   const [clock, tick] = useState(Date.now)
   useEffect(() => {
@@ -221,7 +213,9 @@ export default function Economy({
                 >
                   <small>{w.label}</small>
                   <strong>
-                    {w.ratio !== undefined ? Math.round(w.ratio * 100) + '%' : fmt(w.used ?? 0) + ' из ' + fmt(w.limit ?? 0)}
+                    {w.ratio !== undefined
+                      ? Math.round(w.ratio * 100) + '%'
+                      : fmt(w.used ?? 0) + ' из ' + fmt(w.limit ?? 0)}
                   </strong>
                 </div>
               ))}
@@ -255,8 +249,8 @@ export default function Economy({
           </div>
         </div>
         <small className="muted">
-          Окна квоты выше опрашиваются у Kimi каждые 5 минут (кодинг-API сам остаток не отдаёт). Остановки
-          по лимиту — ошибки с признаками 429 или исчерпания квоты. После перезапуска сервера статистика
+          Окна квоты выше опрашиваются у Kimi каждые 5 минут (кодинг-API сам остаток не отдаёт). Остановки по
+          лимиту — ошибки с признаками 429 или исчерпания квоты. После перезапуска сервера статистика
           обнуляется.
         </small>
       </section>

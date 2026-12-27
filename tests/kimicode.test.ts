@@ -1,10 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import fs from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { checkKimiCode, executeKimiCode, handleLine, readOnlyAgentFile, resolve, type LineState } from '../server/kimicode.ts'
+import {
+  checkKimiCode,
+  executeKimiCode,
+  handleLine,
+  readOnlyAgentFile,
+  resolve,
+  type LineState,
+} from '../server/kimicode.ts'
 import type { Signal } from '../server/appServer.ts'
 
 const fixture = fileURLToPath(new URL('./fixture-kimicode.mjs', import.meta.url))
@@ -27,7 +35,12 @@ function state(): LineState {
 test('Разбор stream-json: старт, файл, команды и итоговый ответ', () => {
   const events: Signal[] = []
   const s = state()
-  handleLine(JSON.stringify({ role: 'meta', type: 'system.version', version: '2.0' }), s, (e) => events.push(e), 'm')
+  handleLine(
+    JSON.stringify({ role: 'meta', type: 'system.version', version: '2.0' }),
+    s,
+    (e) => events.push(e),
+    'm',
+  )
   assert.equal(s.started, true)
   assert.equal(events[0].type, 'start')
   handleLine(
@@ -56,16 +69,16 @@ test('Разбор stream-json: старт, файл, команды и итог
     ['file', 'test', 'tool'],
   )
   assert.deepEqual([...s.changed], ['a.txt'])
-  handleLine(
-    JSON.stringify({ role: 'assistant', content: 'Готово' }),
-    s,
-    (e) => events.push(e),
-    'm',
-  )
+  handleLine(JSON.stringify({ role: 'assistant', content: 'Готово' }), s, (e) => events.push(e), 'm')
   assert.equal(s.answer, 'Готово')
   assert.equal(events.at(-1)!.type, 'message')
   handleLine('не json', s, () => assert.fail('нет событий для мусора'), 'm')
-  handleLine(JSON.stringify({ role: 'meta', type: 'session.resume_hint', session_id: 's9' }), s, () => {}, 'm')
+  handleLine(
+    JSON.stringify({ role: 'meta', type: 'session.resume_hint', session_id: 's9' }),
+    s,
+    () => {},
+    'm',
+  )
   assert.equal(s.session, 's9')
 })
 test('Поиск CLI: фикстура доступна, запуск идёт через node', () => {
@@ -109,10 +122,41 @@ test('Kimi Code в режиме записи получает отчёт об и
 test('Профиль только чтения валиден: описание в кавычках, запись и команды запрещены', () => {
   const body = fs.readFileSync(readOnlyAgentFile(), 'utf8')
   assert.match(body, /description: "Studio read-only stage/)
-  for (const tool of ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'Bash', 'Agent']) assert.match(body, new RegExp('  - ' + tool + '\\n'))
+  for (const tool of ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'Bash', 'Agent'])
+    assert.match(body, new RegExp('  - ' + tool + '\\n'))
 })
 test('Kimi Code проверка связи возвращает модель', async (t) => {
   useFixture(t)
   const result = await checkKimiCode(new AbortController().signal)
   assert.equal(result.name, 'kimi-for-coding')
+})
+test('Kimi Code проверка связи снимает обработчик abort и не оставляет таймер', async (t) => {
+  useFixture(t)
+  const controller = new AbortController()
+  const added: unknown[] = []
+  const removed: unknown[] = []
+  const add = controller.signal.addEventListener.bind(controller.signal)
+  const remove = controller.signal.removeEventListener.bind(controller.signal)
+  controller.signal.addEventListener = ((...args: any[]) => {
+    added.push(args[1])
+    return (add as any)(...args)
+  }) as any
+  controller.signal.removeEventListener = ((...args: any[]) => {
+    removed.push(args[1])
+    return (remove as any)(...args)
+  }) as any
+  await checkKimiCode(controller.signal)
+  assert.equal(added.length, 1)
+  assert.deepEqual(removed, added)
+})
+test('Kimi Code проверка связи очищает обработчик при отмене и заранее отменённом сигнале', async (t) => {
+  useFixture(t)
+  const controller = new AbortController()
+  const running = checkKimiCode(controller.signal)
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 1)
+  controller.abort()
+  await assert.rejects(running, /Прервано/)
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+  await assert.rejects(checkKimiCode(controller.signal), /Прервано/)
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
 })

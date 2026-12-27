@@ -119,6 +119,7 @@ export interface State {
   port: number
   version: string
   count: number
+  history?: { generation: string; cutoff: number; high: number }
   kimiQuota?: KimiQuota
   codexQuota?: Pick<Row, 'time' | 'limits'>
   codexTokensToday?: number
@@ -137,6 +138,15 @@ export interface StudioAgent extends StudioRole {
   person: string
   provider: 'qwen' | 'kimi' | 'kimi-code' | 'codex'
 }
+export interface StageCheckpoint {
+  status: string
+  summary: string
+  files: string[]
+  checks: string[]
+  issues?: string[]
+  criteria?: string[]
+  nextStep?: string
+}
 export interface Stage extends StudioRole {
   finalReview?: true
   assignment?: string
@@ -150,6 +160,9 @@ export interface Stage extends StudioRole {
   tokens?: number
   supervision?: 'start' | 'review'
   typeChecked?: boolean
+  files?: string[]
+  checks?: string[]
+  checkpoint?: StageCheckpoint
   attempt: number
   status: string
 }

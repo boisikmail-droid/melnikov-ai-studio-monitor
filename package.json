@@ -11,6 +11,8 @@
     "start": "node server/main.ts",
     "test": "node --test tests/*.test.ts",
     "check": "tsc --noEmit",
+    "format": "prettier --write \"{client,server,tests}/**/*.{ts,tsx,mjs}\" \"*.ts\"",
+    "format:check": "prettier --check \"{client,server,tests}/**/*.{ts,tsx,mjs}\" \"*.ts\"",
     "browser": "node tests/browser.mjs",
     "load": "node tests/load.ts",
     "launch": "node tests/launch.mjs"

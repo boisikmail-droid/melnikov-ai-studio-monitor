@@ -25,43 +25,47 @@ export function Picker({
         </button>
       </div>
       <div className="pickGrid">
-        {providers.map((source) => (
-          all.some((r) => r.provider === source) &&
-          <div key={source}>
-            <b>
-              {source === 'qwen'
-                ? 'Qwen · локально'
-                : source === 'kimi-code'
-                  ? 'Kimi Code · CLI'
-                  : source === 'kimi'
-                    ? 'Kimi · API'
-                    : 'GPT · лимит Codex'}
-            </b>
-            {all
-              .filter((r) => r.provider === source)
-              .map((r) => (
-                <label key={r.id} className="pickWorker">
-                  <input
-                    type="checkbox"
-                    checked={ids.includes(r.id)}
-                    disabled={ids.length >= 8 && !ids.includes(r.id)}
-                    onChange={(e) =>
-                      change(e.target.checked ? [...ids, r.id] : ids.filter((k) => k !== r.id))
-                    }
-                  />
-                  <span>
-                    {r.person}
-                    <small>
-                      {studio.roles.find((x) => x.id === r.roleId)?.name}
-                      {r.write ? ' · запись' : ''}
-                    </small>
-                  </span>
-                </label>
-              ))}
-          </div>
-        ))}
+        {providers.map(
+          (source) =>
+            all.some((r) => r.provider === source) && (
+              <div key={source}>
+                <b>
+                  {source === 'qwen'
+                    ? 'Qwen · локально'
+                    : source === 'kimi-code'
+                      ? 'Kimi Code · CLI'
+                      : source === 'kimi'
+                        ? 'Kimi · API'
+                        : 'GPT · лимит Codex'}
+                </b>
+                {all
+                  .filter((r) => r.provider === source)
+                  .map((r) => (
+                    <label key={r.id} className="pickWorker">
+                      <input
+                        type="checkbox"
+                        checked={ids.includes(r.id)}
+                        disabled={ids.length >= 8 && !ids.includes(r.id)}
+                        onChange={(e) =>
+                          change(e.target.checked ? [...ids, r.id] : ids.filter((k) => k !== r.id))
+                        }
+                      />
+                      <span>
+                        {r.person}
+                        <small>
+                          {studio.roles.find((x) => x.id === r.roleId)?.name}
+                          {r.write ? ' · запись' : ''}
+                        </small>
+                      </span>
+                    </label>
+                  ))}
+              </div>
+            ),
+        )}
       </div>
-      {!all.length && <div className="empty">Собственных агентов пока нет. Создайте их в разделе «Конструктор».</div>}
+      {!all.length && (
+        <div className="empty">Собственных агентов пока нет. Создайте их в разделе «Конструктор».</div>
+      )}
       <small>До 8 участников. Руководитель нужен только для отдельного поручения составить план.</small>
     </div>
   )
@@ -228,7 +232,13 @@ export function People({
               <b>{r.person}</b>
               <small>
                 {studio.roles.find((x) => x.id === r.roleId)?.name} ·{' '}
-                {r.provider === 'qwen' ? 'Qwen' : r.provider === 'kimi-code' ? 'Kimi Code' : r.provider === 'kimi' ? 'Kimi' : 'GPT'}
+                {r.provider === 'qwen'
+                  ? 'Qwen'
+                  : r.provider === 'kimi-code'
+                    ? 'Kimi Code'
+                    : r.provider === 'kimi'
+                      ? 'Kimi'
+                      : 'GPT'}
               </small>
               <small>{running.get(r.id) || 'Нет активных задач'}</small>
             </span>

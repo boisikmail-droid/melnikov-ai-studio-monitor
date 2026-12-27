@@ -1,7 +1,9 @@
-import { WorkNow, JobPulse } from './WorkNow'
+import { WorkNow } from './WorkNow'
+import JobDetails from './JobDetails'
+import { maxBudget, validBudget, badge, providerDisclosure } from './studioFormat'
 import { workers, channel } from '../workers'
 import { EditTeam } from './People'
-import React, { useState } from 'react'
+import React, { useState, useRef } from 'react'
 import {
   ArrowRight,
   Bot,
@@ -27,29 +29,11 @@ import Center from './Center'
 import Overview from './Overview'
 import Economy, { modes, Suggestions, type Mode, type Estimate } from './Economy'
 
-const maxBudget = 1_000_000_000
-const validBudget = (value: string) => /^\d+$/.test(value) && Number(value) <= maxBudget
 const modelPattern = /^[a-zA-Z0-9._:-]{1,120}$/
 const taskProvider = (workers: StudioRole[]) =>
-  (['codex', 'kimi-code', 'kimi', 'qwen'] as const).find(
-    (provider) => workers.some((worker) => worker.provider === provider),
+  (['codex', 'kimi-code', 'kimi', 'qwen'] as const).find((provider) =>
+    workers.some((worker) => worker.provider === provider),
   ) ?? 'qwen'
-const fmt = (n: number) => n.toLocaleString('ru-RU')
-const duration = (start?: string, end?: string) => {
-  if (!start) return '—'
-  const s = Math.max(0, Math.floor(((end ? Date.parse(end) : Date.now()) - Date.parse(start)) / 1000))
-  return s >= 60 ? Math.floor(s / 60) + ' мин ' + (s % 60) + ' с' : s + ' с'
-}
-const badge = (s: string) =>
-  s === 'Готово' || s === 'Завершён'
-    ? 'var(--green)'
-    : s === 'В работе'
-      ? 'var(--accent)'
-      : s === 'Ошибка' || s === 'Заблокировано' || s === 'Лимит токенов'
-        ? 'var(--red)'
-        : s === 'На проверке'
-          ? 'var(--blue)'
-          : 'var(--muted)'
 export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) => void }) {
   const studio = p.state.studio
   const [tab, setTab] = useState(p.compose ? 'Новая задача' : p.search ? 'Задачи' : 'Обзор'),
@@ -62,6 +46,7 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
   const [busy, wait] = useState(false),
     [message, show] = useState(''),
     [note, N] = useState('')
+  const pending = useRef(false)
   const [role, R] = useState<StudioRole>()
   const [title, T] = useState(''),
     [description, D] = useState('')
@@ -85,8 +70,8 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
   const localIds = roster.filter((r) => r.provider === 'qwen' && r.roleId !== 'lead').map((r) => r.id)
   const leads = roster.filter((r) => r.roleId === 'lead')
   const available = roster.filter((r) => r.roleId !== 'lead').map((r) => r.id)
-  const ids = [...new Set(team ?? leads.slice(0, 1).map((r) => r.id))].filter(
-    (id) => roster.some((r) => r.id === id),
+  const ids = [...new Set(team ?? leads.slice(0, 1).map((r) => r.id))].filter((id) =>
+    roster.some((r) => r.id === id),
   )
   const chosenWorkers = ids.map((id) => roster.find((r) => r.id === id)!).filter(Boolean)
   const leader = leads.find((r) => r.id === plannerId) || leads[0]
@@ -115,15 +100,21 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
   function budgetUpdate(j: Job) {
     return j.status === 'Лимит токенов' && extension.id === j.id ? { budget: Number(extension.value) } : {}
   }
-  async function submit(data: any, success?: (r: any) => void) {
-    if (busy) return
+  async function submit(data: unknown, success?: (r: any) => void) {
+    if (pending.current) {
+      show('Дождитесь завершения предыдущего действия')
+      return
+    }
+    pending.current = true
     wait(true)
     show('')
     try {
       const result = await p.post('/api/studio', data)
       success?.(result)
     } catch {
+      // p.post показывает исходную ошибку в общем alert приложения.
     } finally {
+      pending.current = false
       wait(false)
     }
   }
@@ -134,14 +125,7 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
   function run(j: Job) {
     const scope = p.projects.find((x) => x.id === j.project)?.path
     const writes = j.steps.filter((s) => s.write).map((s) => s.name)
-    const sources = new Set(j.steps.map((s) => s.provider || j.provider || 'codex'))
-    const ask = sources.has('codex')
-      ? 'Этапы GPT получат задание и связанные отчёты через Codex и используют лимит. Запустить?\n\n'
-      : sources.has('kimi-code')
-        ? 'Этапы Kimi Code получат задание и связанные отчёты через локальный CLI Kimi Code. Запустить?\n\n'
-        : sources.has('kimi')
-          ? 'Этапы Kimi получат задание и связанные отчёты через API Moonshot. Запустить?\n\n'
-          : 'Запустить локально в Qwen без Codex?\n\n'
+    const ask = 'Запустить?\n' + providerDisclosure([j]) + '\n\n'
     if (
       !confirm(
         ask +
@@ -171,293 +155,7 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
       },
     )
   }
-  function details(j: Job) {
-    const spent = j.steps.reduce((n, s) => n + (s.tokens || 0), j.priorSupervisionTokens || 0)
-    const limited = j.status === 'Лимит токенов'
-    const next = extension.id === j.id ? extension.value : ''
-    const cannotResume = limited && (!validBudget(next) || Number(next) <= spent)
-    const active = j.status === 'В работе' || j.status === 'Остановка'
-    const planning = !!j.plan && !j.plan.approved
-    const rework = ['На проверке', 'Заблокировано'].includes(j.status)
-    const events = p.events.filter((e) => e.project === j.project && e.task === j.id)
-    const timed = events.filter((e) => e.type === 'start')
-    const first = Date.parse(timed.at(-1)?.time || j.created)
-    const end = active ? Date.now() : Date.parse(j.updated)
-    const total = Math.max(end - first, 1)
-    return (
-      <div className="stack">
-        <section className="panel stack">
-          <div className="row spread">
-            <span className="muted">
-              {name(j.project)} · {j.id} · {channel(j)}
-            </span>
-            <b style={{ color: badge(j.status) }}>{j.status}</b>
-          </div>
-          <JobPulse job={j} events={events} />
-          <div className="brief">{j.description}</div>
-          <div className="toolbar muted">
-            <Bot />
-            {j.steps
-              .filter((s) => s.status === 'В работе')
-              .map((s) => s.name)
-              .join(', ') || j.steps[j.index].name}
-            <Clock3 />
-            {new Date(j.created).toLocaleString('ru-RU')} ·{' '}
-            {j.steps.some((s) => s.tokens != null) ? fmt(spent) + ' токенов' : 'Расход пока неизвестен'}
-          </div>
-          <div className="loadItem">
-            <div className="row spread">
-              <span>
-                {j.mode || 'Без режима'}
-                {j.steps[0].supervision ? ' · проверка руководителем после каждого этапа' : ''}
-              </span>
-              <span>
-                {j.budget ? 'Бюджет · ' + fmt(spent) + ' из ' + fmt(j.budget) : 'Без ограничения токенов'}
-              </span>
-            </div>
-            {!!j.budget && (
-              <progress aria-label="Использование бюджета" value={Math.min(spent, j.budget)} max={j.budget} />
-            )}
-          </div>
-          {limited && control && (
-            <label>
-              Новый общий бюджет
-              <input
-                type="number"
-                min={spent + 1}
-                max={maxBudget}
-                value={next}
-                placeholder={'Больше ' + fmt(spent)}
-                onChange={(e) => extend({ id: j.id, value: e.target.value })}
-              />
-              <small className="muted">
-                Укажите сумму за всю задачу с учётом потраченных токенов.{' '}
-                {planning ? 'Потребуется повторный анализ проекта.' : ''}
-              </small>
-            </label>
-          )}
 
-          {j.plan?.report && (
-            <div className="stack">
-              <h3>Итоговый отчёт</h3>
-              <div className="brief">{j.plan.report}</div>
-            </div>
-          )}
-          {planning && !active && (
-            <div className="stack">
-              {j.status === 'На утверждении' && (
-                <>
-                  <h3>Предложенный план</h3>
-                  <p>{j.steps[0].result}</p>
-                  {j.steps.slice(1).map((s, i) => (
-                    <div className="stage" key={i}>
-                      <strong>
-                        {i + 1}. {s.name}
-                      </strong>
-                      <div>{s.assignment}</div>
-                      <small>
-                        {s.write ? 'Изменение файлов' : 'Только чтение'} ·{' '}
-                        {s.after?.length ? 'После шагов ' + s.after.join(', ') : 'Без зависимостей'}
-                      </small>
-                      <details>
-                        <summary>Инструкция роли</summary>
-                        <div className="brief">{s.instruction}</div>
-                      </details>
-                    </div>
-                  ))}
-                  <small>
-                    {j.provider === 'qwen'
-                      ? 'Этапы Qwen идут по очереди на этом компьютере.'
-                      : j.provider === 'kimi-code'
-                        ? 'Этапы Kimi Code идут через локальный CLI: файлы, команды и тесты доступны исполнителям.'
-                        : j.provider === 'kimi'
-                          ? 'Этапы Kimi идут по очереди через API.'
-                          : 'Этапы запускаются с учётом зависимостей.'}{' '}
-                    После утверждения запустится весь план.
-                  </small>
-                </>
-              )}
-              {control && (
-                <>
-                  <textarea
-                    aria-label="Замечания к плану"
-                    placeholder="Что изменить в плане?"
-                    maxLength={2000}
-                    value={note}
-                    onChange={(e) => N(e.target.value)}
-                  />
-                  <div className="toolbar">
-                    {j.status === 'На утверждении' && (
-                      <button className="primary" disabled={busy || !!note.trim()} onClick={() => run(j)}>
-                        <Play />
-                        Утвердить и запустить
-                      </button>
-                    )}
-                    <button
-                      disabled={busy || cannotResume}
-                      onClick={() => {
-                        if (
-                          confirm(
-                            (j.steps[0].provider || j.provider) === 'qwen'
-                              ? 'Повторить анализ локально в Qwen?'
-                              : (j.steps[0].provider || j.provider) === 'kimi-code'
-                                ? 'Повторить анализ через Kimi Code CLI?'
-                                : (j.steps[0].provider || j.provider) === 'kimi'
-                                  ? 'Повторить анализ через Kimi API?'
-                                  : 'Повторно изучить проект без записи и составить новый план? Будет использован лимит Codex.',
-                          )
-                        )
-                          void submit(
-                            { action: 'replan', id: j.id, confirm: true, note, ...budgetUpdate(j) },
-                            () => {
-                              N('')
-                              extend({ id: '', value: '' })
-                            },
-                          )
-                      }}
-                    >
-                      Пересмотреть план
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-          {control && j.status !== 'Готово' && (!planning || active) && (
-            <>
-              {!active && j.status !== 'В плане' && (
-                <textarea
-                  placeholder={rework ? 'Что доработать?' : 'Уточнение для продолжения (необязательно)'}
-                  value={note}
-                  maxLength={2000}
-                  onChange={(e) => N(e.target.value)}
-                />
-              )}
-              <div className="toolbar">
-                {j.status === 'На проверке' && (
-                  <button
-                    className="primary"
-                    disabled={busy}
-                    onClick={() => submit({ action: 'accept', id: j.id })}
-                  >
-                    <Check />
-                    Принять работу
-                  </button>
-                )}
-                {active ? (
-                  <button
-                    disabled={busy || j.status === 'Остановка'}
-                    onClick={() => submit({ action: 'stop', id: j.id })}
-                  >
-                    <Pause />
-                    Остановить
-                  </button>
-                ) : (
-                  <button
-                    className={rework ? '' : 'primary'}
-                    disabled={busy || cannotResume || (rework && !note.trim())}
-                    onClick={() => run(j)}
-                  >
-                    {rework ? <RotateCcw /> : <Play />}
-                    {rework ? 'На доработку' : j.status === 'В плане' ? 'Запустить' : 'Продолжить'}
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-        </section>
-        <section className="panel stack">
-          <div className="row spread">
-            <h2>Ход работы</h2>
-            <button className="link" onClick={() => p.go('События', j.project, j.id)}>
-              События <ArrowRight />
-            </button>
-          </div>
-          {timed.length > 0 && (
-            <div className="runChart">
-              {timed
-                .slice()
-                .reverse()
-                .map((e) => {
-                  const stop = events.find(
-                    (x) => x.session === e.session && ['stop', 'finish'].includes(x.type),
-                  )
-                  const x = Math.max(0, (100 * (Date.parse(e.time) - first)) / total)
-                  const width = Math.max(
-                    1,
-                    (100 * ((stop ? Date.parse(stop.time) : end) - Date.parse(e.time))) / total,
-                  )
-                  return (
-                    <div className="barRow" key={e.id}>
-                      <small>{e.name}</small>
-                      <div
-                        className="barTrack"
-                        title={new Date(e.time).toLocaleTimeString() + ' · ' + duration(e.time, stop?.time)}
-                      >
-                        <div
-                          style={{
-                            marginLeft: x + '%',
-                            width: width + '%',
-                            background:
-                              stop?.type === 'stop'
-                                ? 'var(--yellow)'
-                                : stop
-                                  ? 'var(--blue)'
-                                  : 'var(--accent)',
-                          }}
-                        />
-                      </div>
-                      <small>{duration(e.time, stop?.time)}</small>
-                    </div>
-                  )
-                })}
-            </div>
-          )}
-          {(planning ? j.steps.slice(0, 1) : j.steps).map((s, i) => (
-            <div className="stage" key={i}>
-              <div className="row spread">
-                <b>
-                  {s.supervision === 'review'
-                    ? 'Проверка · ' + s.name
-                    : j.plan && !i
-                      ? 'Планирование'
-                      : (j.plan ? i : i + 1) + '. ' + s.name}
-                </b>
-                <span style={{ color: badge(s.status) }}>{s.status}</span>
-              </div>
-              <small className="muted">
-                {s.finalReview && 'Финальная приёмка · '}
-                {s.write ? 'Можно изменять файлы' : 'Только чтение'}
-                {s.model && ' · ' + s.model}
-                {s.tokens != null && ' · ' + fmt(s.tokens) + ' токенов'}
-              </small>
-              {s.assignment && <div>{s.assignment}</div>}
-              {s.result ? <div className="brief">{s.result}</div> : <div>{s.summary || s.instruction}</div>}
-              {!!s.session && (
-                <button className="link" onClick={() => p.go('Агенты', j.project, s.session)}>
-                  Карточка исполнителя <ArrowRight />
-                </button>
-              )}
-            </div>
-          ))}
-        </section>
-        <section className="panel stack">
-          <h2>Последние действия</h2>
-          {events
-            .filter((e) => !['usage', 'limits'].includes(e.type))
-            .slice(0, 10)
-            .map((e) => (
-              <div key={e.id}>
-                <small className="muted">
-                  {new Date(e.time).toLocaleTimeString()} · {e.name}
-                </small>
-                <div>{e.type === 'message' ? e.text || e.title : e.file || e.title}</div>
-              </div>
-            ))}
-        </section>
-      </div>
-    )
-  }
   return (
     <div className="stack studio">
       <div className="toolbar">
@@ -558,7 +256,20 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
                 </button>
               ))}
             </div>
-            {details(job)}
+            <JobDetails
+              j={job}
+              p={p}
+              control={control}
+              busy={busy}
+              note={note}
+              N={N}
+              extension={extension}
+              extend={extend}
+              name={name}
+              run={run}
+              budgetUpdate={budgetUpdate}
+              submit={submit}
+            />
           </div>
         ) : (
           <section className="panel empty">
@@ -695,14 +406,14 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
                 {hasQwen && <small>Qwen читает и правит текст. Запуск команд недоступен.</small>}
                 {hasKimiCode && (
                   <small>
-                    Kimi Code работает через локальный CLI: исполнители правят файлы и запускают команды
-                    без передачи данных сторонним сервисам, кроме API Kimi для ответов модели.
+                    Kimi Code работает через CLI и API Kimi: исполнители могут править файлы и запускать
+                    команды.
                   </small>
                 )}
                 {hasKimi && (
                   <small>
-                    Kimi работает через API Moonshot. Ключ хранится в настройках, данные задания передаются
-                    в API.
+                    Kimi работает через API Moonshot. Ключ хранится в настройках, данные задания передаются в
+                    API.
                   </small>
                 )}
               </div>
@@ -751,6 +462,13 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
                 ? '0 снимает ограничение. Студия остановит задачу, когда получит данные о достижении бюджета. Из-за задержки возможен перерасход.'
                 : 'Введите целый бюджет от 0 до 1 000 000 000.'}
             </small>
+            {(chosenWorkers.some((r) => r.provider === 'kimi-code') ||
+              planWorkers.some((r) => r.provider === 'kimi-code') ||
+              leader?.provider === 'kimi-code') && (
+              <small className="muted">
+                Kimi Code CLI не сообщает токены: его расход не входит в бюджет задачи.
+              </small>
+            )}
             <button
               disabled={!control || busy || !selected || !ids.length || !description.trim()}
               onClick={() =>
@@ -819,13 +537,23 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
               <label>
                 Руководитель для составления плана
                 <select value={leader?.id || ''} onChange={(e) => setPlannerId(e.target.value)}>
-                  {leads.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                  {leads.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
                 </select>
               </label>
             )}
             <button
               disabled={
-                !control || busy || !limitsOK || !selected || !leader || !planWorkers.length || !description.trim()
+                !control ||
+                busy ||
+                !limitsOK ||
+                !selected ||
+                !leader ||
+                !planWorkers.length ||
+                !description.trim()
               }
               onClick={() => {
                 if (
@@ -841,9 +569,9 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
                           ? 'Составить план через Kimi API? До утверждения доступно только чтение папки ' +
                             selected?.path +
                             '. Задание и контекст передаются в API Moonshot.'
-                        : 'Передать описание и контекст в Codex для анализа? Руководитель только читает папку ' +
-                          selected?.path +
-                          '. Будет использован лимит аккаунта. Исполнители начнут работу после утверждения.',
+                          : 'Передать описание и контекст в Codex для анализа? Руководитель только читает папку ' +
+                            selected?.path +
+                            '. Будет использован лимит аккаунта. Исполнители начнут работу после утверждения.',
                   )
                 )
                   return
@@ -875,9 +603,12 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
             </button>
             <small>
               {leader
-                ? 'План составит ' + leader.person + '. ' + (pickedExecutors.length
-                  ? 'Кандидаты на выполнение — отмеченные исполнители.'
-                  : 'Руководитель сможет выбрать исполнителей из всей команды проекта.')
+                ? 'План составит ' +
+                  leader.person +
+                  '. ' +
+                  (pickedExecutors.length
+                    ? 'Кандидаты на выполнение — отмеченные исполнители.'
+                    : 'Руководитель сможет выбрать исполнителей из всей команды проекта.')
                 : 'Чтобы поручить план, добавьте руководителя в команду проекта.'}
             </small>
             {finalReview && leader && <small>Финальную приёмку плана проведёт {leader.person}.</small>}
@@ -894,10 +625,7 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
                 <button type="button" onClick={() => setTeam(localIds)}>
                   Только Qwen
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setTeam(available)}
-                >
+                <button type="button" onClick={() => setTeam(available)}>
                   Вся команда
                 </button>
               </div>
@@ -912,11 +640,7 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
                       type="checkbox"
                       checked={i >= 0}
                       disabled={i < 0 && ids.length >= 8}
-                      onChange={() =>
-                        setTeam(
-                          i >= 0 ? ids.filter((x) => x !== id) : [...ids, id],
-                        )
-                      }
+                      onChange={() => setTeam(i >= 0 ? ids.filter((x) => x !== id) : [...ids, id])}
                     />
                     <span>
                       {i >= 0 ? i + 1 + '. ' : ''}

@@ -5,7 +5,7 @@ import { join, delimiter, isAbsolute } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { redact } from './projects.ts'
-import type { Signal, Options } from './appServer.ts'
+import { commandSignal, type Signal, type Options } from './appServer.ts'
 
 // Поиск установленного Kimi Code CLI. Предпочитаем прямой запуск main.mjs
 // через node — это обходит проблему spawn .cmd-шимов на Windows без shell.
@@ -81,15 +81,11 @@ export type LineState = {
   changed: Set<string>
   session: string
   started: boolean
+  pendingChecks?: Map<string, string>
 }
 
 // Разбор одной строки stream-json. Вынесено отдельно для тестов.
-export function handleLine(
-  line: string,
-  state: LineState,
-  report: (s: Signal) => void,
-  model: string,
-): void {
+export function handleLine(line: string, state: LineState, report: (s: Signal) => void, model: string): void {
   let item: any
   try {
     item = JSON.parse(line)
@@ -102,6 +98,15 @@ export function handleLine(
   }
   if (item?.type === 'session.resume_hint' && typeof item.session_id === 'string')
     state.session = item.session_id
+  if (item?.role === 'tool') {
+    const label = state.pendingChecks?.get(item.tool_call_id)
+    if (label) {
+      state.pendingChecks?.delete(item.tool_call_id)
+      const code = item.exit_code ?? item.exitCode
+      if (Number.isSafeInteger(code) || item.is_error === true)
+        report({ ...commandSignal(label, code, item.is_error === true), session: state.session })
+    }
+  }
   const calls = item?.role === 'assistant' ? item.tool_calls : undefined
   if (Array.isArray(calls))
     for (const call of calls) {
@@ -118,8 +123,12 @@ export function handleLine(
         report({ type: 'file', title: 'Изменение файла', file })
       } else if (/^(Bash|Shell|Cmd)$/.test(name)) {
         const command = String(args.command || '')
-        const test = /\b(test|vitest|pytest|playwright|npm run check)\b/i.test(command)
-        report({ type: test ? 'test' : 'tool', title: 'Команда', session: state.session })
+        const event = commandSignal(command)
+        if (event.check && typeof call.id === 'string' && call.id) {
+          state.pendingChecks ??= new Map()
+          state.pendingChecks.set(call.id, event.check)
+        }
+        report({ ...event, session: state.session })
       } else report({ type: 'tool', title: name, session: state.session })
     }
   if (item?.role === 'assistant' && typeof item.content === 'string' && item.content.trim()) {
@@ -149,31 +158,46 @@ function cliFailure(output: string, fallback: string) {
 }
 
 export async function checkKimiCode(signal: AbortSignal) {
+  if (signal.aborted) throw Error('Прервано')
   const run = resolve()
   const result = await new Promise<string>((ok, bad) => {
-    const child = spawn(run.cmd, [...run.args, '-p', 'Reply with the single word OK', '--output-format', 'text'], {
-      env: { ...process.env },
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
+    const child = spawn(
+      run.cmd,
+      [...run.args, '-p', 'Reply with the single word OK', '--output-format', 'text'],
+      {
+        env: { ...process.env },
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    )
     let out = '',
       err = ''
+    let cleaned = false
+    const cleanup = () => {
+      if (cleaned) return
+      cleaned = true
+      clearTimeout(timer)
+      signal.removeEventListener('abort', abort)
+    }
     const timer = setTimeout(() => {
+      cleanup()
       child.kill()
       bad(Error('Kimi Code CLI не ответила за 60 секунд'))
     }, 60000)
-    signal.addEventListener('abort', () => {
+    const abort = () => {
+      cleanup()
       child.kill()
       bad(Error('Прервано'))
-    }, { once: true })
+    }
+    signal.addEventListener('abort', abort, { once: true })
     child.stdout.on('data', (d) => (out += d))
     child.stderr.on('data', (d) => (err += d))
     child.on('error', () => {
-      clearTimeout(timer)
+      cleanup()
       bad(Error('Не удалось запустить Kimi Code CLI'))
     })
     child.on('close', (code) => {
-      clearTimeout(timer)
+      cleanup()
       if (code !== 0) bad(Error(cliFailure(err || out, 'Kimi Code CLI завершился с ошибкой')))
       else ok(out)
     })
@@ -189,7 +213,12 @@ export async function executeKimiCode(opt: Options): Promise<string> {
   const args = [
     ...run.args,
     '-p',
-    instructions(opt.write) + '\n\nЗадание студии:\n' + opt.prompt,
+    instructions(opt.write) +
+      (opt.simple && !opt.write
+        ? '\nТолько проверь возможность замены. Соблюдай формат подтверждения из поручения. Запись выполнит студия.'
+        : '') +
+      '\n\nЗадание студии:\n' +
+      opt.prompt,
     '--output-format',
     'stream-json',
     '-m',

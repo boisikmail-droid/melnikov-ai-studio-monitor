@@ -125,12 +125,11 @@ export default function Settings({ state, post, theme, setTheme }: Props) {
             />
           </label>
           <small>
-            Нужен для ролей Kimi в студии. Подходят платформенный ключ (platform.kimi.ai) и ключ подписки
-            Kimi Code из консоли kimi.ai/code (sk-kimi-…). Хранится в профиле на этом компьютере, в журнал
-            и отчёты не попадает. Задания и файлы передаются в API Moonshot. Для полноценного агента с
-            правкой файлов и запуском команд установите Kimi Code CLI (npm install -g @moonshot-ai/kimi-code)
-            и добавьте роли «Kimi Code · CLI» — они работают через вашу подписку без передачи данных
-            сторонним сервисам.
+            Нужен для ролей Kimi в студии. Подходят платформенный ключ (platform.kimi.ai) и ключ подписки Kimi
+            Code из консоли kimi.ai/code (sk-kimi-…). Хранится в профиле на этом компьютере, в журнал и отчёты
+            не попадает. Задания и файлы передаются в API Moonshot. Для полноценного агента с правкой файлов и
+            запуском команд установите Kimi Code CLI (npm install -g @moonshot-ai/kimi-code) и добавьте роли
+            «Kimi Code · CLI» — они работают через вашу подписку без передачи данных сторонним сервисам.
           </small>
         </section>
         <section className="panel stack">

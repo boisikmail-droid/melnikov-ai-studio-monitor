@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { join, delimiter, isAbsolute } from 'node:path'
 import { redact } from './projects.ts'
 import { fileURLToPath } from 'node:url'
+import { appVersion } from './version.ts'
 
 // Desktop handles and session IDs belong to the parent process, not this independent CLI.
 function cliEnvironment() {
@@ -69,12 +70,28 @@ export type Signal = {
   session?: string
   model?: string
   file?: string
+  check?: string
   total?: number
   input?: number
   output?: number
   cached?: number
   reasoning?: number
 }
+// В журнал попадают только известные названия проверок и числовой код процесса.
+export function commandSignal(command: string, exitCode?: unknown, failed = false): Signal {
+  const label =
+    /(?:^|(?:&&|;|-(?:command|c))\s*["']?)\s*(?:npx |python -m )?((?:npm|pnpm|yarn|bun) (?:run )?(?:test|check|lint|build|typecheck)|node --test|vitest|pytest|playwright|jest|tsc|cargo test|go test|dotnet test)(?=[\s"';&|]|$)/i
+      .exec(command)?.[1]
+      .toLowerCase()
+  const code = typeof exitCode === 'number' && Number.isSafeInteger(exitCode) ? exitCode : undefined
+  const title = (label || 'Команда') + (code !== undefined ? ' · код ' + code : failed ? ' · ошибка' : '')
+  return {
+    type: failed || code ? 'error' : label ? 'test' : 'tool',
+    title,
+    ...(label && { check: title }),
+  }
+}
+
 export type Options = {
   cwd: string
   prompt: string
@@ -82,15 +99,30 @@ export type Options = {
   signal: AbortSignal
   report: (event: Signal) => void
   model?: string
+  simple?: boolean
 }
-export async function execute({ cwd, prompt, write, signal, report, model: preferred }: Options): Promise<string> {
-  if (signal.aborted) throw Error('Прервано')
-  const child = spawn(executable(), ['app-server', '--stdio'], {
+export function rpcTimeout(value = process.env.STUDIO_RPC_TIMEOUT) {
+  const ms = Number(value)
+  return Number.isSafeInteger(ms) && ms >= 100 && ms <= 1800000 ? ms : 20000
+}
+function spawnCodex(cwd: string) {
+  const bin = executable()
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(bin))
+    throw Error('Укажите STUDIO_CODEX — путь к codex.exe, а не к CMD/BAT-скрипту.')
+  return spawn(bin, ['app-server', '--stdio'], {
     cwd,
     env: cliEnvironment(),
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'ignore'],
   })
+}
+export async function execute(
+  { cwd, prompt, write, signal, report, model: preferred, simple }: Options,
+  launch: typeof spawnCodex = spawnCodex,
+): Promise<string> {
+  if (signal.aborted) throw Error('Прервано')
+  const child = launch(cwd)
+  const timeout = rpcTimeout()
   let seq = 0,
     thread = '',
     turn = '',
@@ -107,10 +139,24 @@ export async function execute({ cwd, prompt, write, signal, report, model: prefe
   const send = (obj: any) => {
     if (child.stdin.writable) child.stdin.write(JSON.stringify(obj) + '\n')
   }
+  // Одиночный RPC не должен висеть до общего таймаута этапа.
   function rpc(method: string, params: any) {
     const id = ++seq
     return new Promise<any>((ok, bad) => {
-      pending.set(id, { ok, bad })
+      const timer = setTimeout(() => {
+        if (!pending.delete(id)) return
+        bad(Error('Codex не ответил на ' + method + ' за ' + timeout / 1000 + ' с'))
+      }, timeout)
+      pending.set(id, {
+        ok: (v) => {
+          clearTimeout(timer)
+          ok(v)
+        },
+        bad: (e) => {
+          clearTimeout(timer)
+          bad(e)
+        },
+      })
       send({ method, id, params })
     })
   }
@@ -122,6 +168,7 @@ export async function execute({ cwd, prompt, write, signal, report, model: prefe
     reject(e)
   }
   const abort = () => {
+    if (stopTimer !== undefined) return
     if (turn) send({ method: 'turn/interrupt', params: { threadId: thread, turnId: turn }, id: ++seq })
     stopTimer = setTimeout(() => fail(Error('Прервано')), turn ? 4000 : 0)
   }
@@ -168,14 +215,7 @@ export async function execute({ cwd, prompt, write, signal, report, model: prefe
           report({ type: 'message', title: answer.slice(0, 220) })
         }
         if (item.type === 'commandExecution') {
-          const test = /\b(test|vitest|pytest|playwright)\b/i.test(item.command || '')
-          const failed = (item.exitCode != null && item.exitCode !== 0) || item.status === 'failed'
-          report({
-            type: failed ? 'error' : test ? 'test' : 'tool',
-            title:
-              (test ? 'Тестирование' : 'Команда') +
-              (item.exitCode != null ? ' · код ' + item.exitCode : ' · ' + item.status),
-          })
+          report(commandSignal(item.command || '', item.exitCode, item.status === 'failed'))
         }
         if (item.type === 'fileChange' && item.status === 'completed') {
           for (const change of item.changes || [])
@@ -196,7 +236,7 @@ export async function execute({ cwd, prompt, write, signal, report, model: prefe
   })
   try {
     await rpc('initialize', {
-      clientInfo: { name: 'melnikov_studio', title: 'Melnikov AI Studio', version: '1.5.0' },
+      clientInfo: { name: 'melnikov_studio', title: 'Melnikov AI Studio', version: appVersion },
       capabilities: { experimentalApi: true },
     })
     send({ method: 'initialized', params: {} })
@@ -206,7 +246,8 @@ export async function execute({ cwd, prompt, write, signal, report, model: prefe
     const list = Array.isArray(models.data) ? models.data : []
     const fallback = list.find((m: any) => m.isDefault)?.id || list[0]?.id
     const model = preferred ? list.find((m: any) => m.id === preferred)?.id : fallback
-    if (!model) throw Error(preferred ? 'Модель роли недоступна в Codex' : 'Codex не вернул доступных моделей')
+    if (!model)
+      throw Error(preferred ? 'Модель роли недоступна в Codex' : 'Codex не вернул доступных моделей')
     const result = await rpc('thread/start', {
       cwd,
       model,
@@ -215,7 +256,10 @@ export async function execute({ cwd, prompt, write, signal, report, model: prefe
       approvalPolicy: 'never',
       config: { 'features.multi_agent': false, 'sandbox_workspace_write.network_access': false },
       developerInstructions:
-        'Работай только в выбранном проекте. Не делегируй, не делай коммитов и публикаций, не меняй настройки, не обращайся к сети или секретам. Отвечай кратко по-русски. Если задание невыполнимо, начни итоговый ответ словом БЛОКИРОВКА.',
+        'Работай только в выбранном проекте. Не делегируй, не делай коммитов и публикаций, не меняй настройки, не обращайся к сети или секретам. Отвечай кратко по-русски. Если задание невыполнимо, начни итоговый ответ словом БЛОКИРОВКА.' +
+        (simple && !write
+          ? ' Только проверь возможность замены. Соблюдай формат подтверждения из поручения. Запись выполнит студия.'
+          : ''),
     })
     thread = result.thread.id
     if (result.sandbox?.type !== (write ? 'workspaceWrite' : 'readOnly'))
@@ -234,6 +278,8 @@ export async function execute({ cwd, prompt, write, signal, report, model: prefe
     clearTimeout(timer)
     clearTimeout(stopTimer)
     signal.removeEventListener('abort', abort)
+    for (const p of pending.values()) p.bad(Error('Сессия Codex закрыта'))
+    pending.clear()
     lines.close()
     child.stdin.end()
     if (child.exitCode === null)

@@ -1,12 +1,14 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { join, basename } from 'node:path'
+import { join, basename, relative } from 'node:path'
 import fs from 'node:fs'
-import { local, inspect, redact, ignored } from './projects.ts'
+import { local, inspect, redact, ignored, pathsOverlap, monitorRoot } from './projects.ts'
 import type { Project, Settings, Event, Row, KimiQuota } from '../shared.ts'
 import { createCollector } from './codex.ts'
 import { sample, systemList } from './system.ts'
 import { fetchKimiQuota } from './kimiquota.ts'
+import { appVersion } from './version.ts'
+import { InputError, object } from './apiInput.ts'
 
 const defaults: Settings = {
   port: 4317,
@@ -21,12 +23,18 @@ const defaults: Settings = {
   thresholds: [50, 70, 90, 100],
   kimiKey: '',
 }
-function validated(old: any, patch: any, keys: string[]) {
+function validated<T extends object>(
+  old: T,
+  patch: Record<string, unknown>,
+  keys: (keyof T & string)[],
+  schema = old,
+): T {
   const out = { ...old }
   for (const k of keys) {
     if (!Object.hasOwn(patch, k)) continue
     const v = patch[k]
-    if (typeof v !== typeof old[k] || v === null) throw Error()
+    const invalid = () => new InputError('Недопустимое значение поля «' + k + '»')
+    if (typeof v !== typeof schema[k] || v === null) throw invalid()
     if (
       typeof v === 'number' &&
       (!Number.isSafeInteger(v) ||
@@ -35,12 +43,12 @@ function validated(old: any, patch: any, keys: string[]) {
         (k === 'interval' && (v < 1 || v > 600)) ||
         (k === 'days' && v > 36500))
     )
-      throw Error()
+      throw invalid()
     if (
       typeof v === 'string' &&
       (v.length > 120 || (k === 'name' && !v.trim()) || (k === 'color' && !/^#[a-f0-9]{6}$/i.test(v)))
     )
-      throw Error()
+      throw invalid()
     if (
       typeof v === 'object' &&
       (!Array.isArray(v) ||
@@ -49,12 +57,22 @@ function validated(old: any, patch: any, keys: string[]) {
           k === 'thresholds' ? ![50, 70, 90, 100].includes(x) : typeof x !== 'string' || x.length > 60,
         ))
     )
-      throw Error()
-    out[k] = typeof v === 'string' ? redact(v.trim()) : v
+      throw invalid()
+    // Ключ нужен адаптеру в исходном виде; маскируем только API-ответы, а не сохранённое значение.
+    Object.assign(out, { [k]: typeof v === 'string' ? (k === 'kimiKey' ? v.trim() : redact(v.trim())) : v })
   }
   return out
 }
+export function initialProject(cwd: string) {
+  try {
+    const root = local(monitorRoot)
+    return relative(root, local(cwd)) === '' ? root : undefined
+  } catch {
+    return undefined
+  }
+}
 export function createStore(home: string, notify: () => void) {
+  const profile = fs.realpathSync(home)
   const db = new DatabaseSync(join(home, 'monitor.sqlite'))
   db.exec(
     'PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000',
@@ -89,6 +107,7 @@ export function createStore(home: string, notify: () => void) {
     db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(k, JSON.stringify(v))
   let settings: Settings = { ...defaults, ...get('settings') },
     floor = get('floor') || 0
+  const publicSettings = () => ({ ...settings, kimiKey: settings.kimiKey ? '••••••' : '' })
   const projects = new Map<string, Project>(),
     watchers = new Map<string, fs.FSWatcher>(),
     dirty = new Set<string>()
@@ -98,6 +117,8 @@ export function createStore(home: string, notify: () => void) {
     stopped = false,
     nextCheck = 0,
     nextQuota = 0
+  let historyGeneration = randomUUID(),
+    retainedSince = 0
   let kimiQuota: KimiQuota | undefined
   async function refreshKimiQuota() {
     if (!settings.kimiKey) {
@@ -117,6 +138,12 @@ export function createStore(home: string, notify: () => void) {
     'INSERT OR IGNORE INTO events(project,k,time,type,session,data) VALUES(?,?,?,?,?,?)',
   )
   const cutoff = () => Math.max(floor, settings.days ? Date.now() - settings.days * 86400000 : 0)
+  function pruneEvents() {
+    const threshold = cutoff()
+    if (db.prepare('DELETE FROM events WHERE time<?').run(new Date(threshold).toISOString()).changes)
+      revision++
+    retainedSince = threshold
+  }
   function emit(project: string, e: Event) {
     const p = projects.get(project)
     if (!p || p.paused || p.archived || Date.parse(e.time) < cutoff() || (e.file && ignored.test(e.file)))
@@ -136,29 +163,29 @@ export function createStore(home: string, notify: () => void) {
     })
   }
   const codexHome = process.env.CODEX_HOME || join(process.env.USERPROFILE || process.env.HOME!, '.codex')
-  const collector = createCollector(
-    db,
-    emit,
-    redact,
-    codexHome,
-    (id) => {
-      const p = projects.get(id)
-      return !!p && settings.codex && !p.paused && !p.archived && !p.error
-    },
-  )
+  const collector = createCollector(db, emit, redact, codexHome, (id) => {
+    const p = projects.get(id)
+    return !!p && settings.codex && !p.paused && !p.archived && !p.error
+  })
   db.exec(
     'CREATE TABLE IF NOT EXISTS codex_account_metrics (k TEXT PRIMARY KEY, time TEXT NOT NULL, total INTEGER, limits TEXT);' +
-    'CREATE INDEX IF NOT EXISTS codex_account_usage_time ON codex_account_metrics(time) WHERE total IS NOT NULL;' +
-    'CREATE INDEX IF NOT EXISTS codex_account_quota_time ON codex_account_metrics(time DESC) WHERE limits IS NOT NULL;',
+      'CREATE INDEX IF NOT EXISTS codex_account_usage_time ON codex_account_metrics(time) WHERE total IS NOT NULL;' +
+      'CREATE INDEX IF NOT EXISTS codex_account_quota_time ON codex_account_metrics(time DESC) WHERE limits IS NOT NULL;',
   )
   const putCodexMetric = db.prepare('INSERT OR IGNORE INTO codex_account_metrics VALUES (?,?,?,?)')
-  const accountCollector = createCollector(db, (_, event) => {
-    if (Date.parse(event.time) < cutoff()) return
-    if (event.usage?.total !== undefined)
-      putCodexMetric.run(event.key, event.time, event.usage.total, null)
-    else if (event.limits?.primary || event.limits?.secondary)
-      putCodexMetric.run(event.key, event.time, null, JSON.stringify(event.limits))
-  }, redact, codexHome, () => settings.codex, true)
+  const accountCollector = createCollector(
+    db,
+    (_, event) => {
+      if (Date.parse(event.time) < cutoff()) return
+      if (event.usage?.total !== undefined) putCodexMetric.run(event.key, event.time, event.usage.total, null)
+      else if (event.limits?.primary || event.limits?.secondary)
+        putCodexMetric.run(event.key, event.time, null, JSON.stringify(event.limits))
+    },
+    redact,
+    codexHome,
+    () => settings.codex,
+    true,
+  )
   function watch(p: Project) {
     if (watchers.has(p.id) || p.paused || p.archived || p.error) return
     try {
@@ -244,15 +271,11 @@ export function createStore(home: string, notify: () => void) {
     refresh(p)
     revision++
   }
-  function add(path: string) {
+  function add(path: unknown) {
     const root = local(path)
     if ([...projects.values()].some((p) => p.path.toLowerCase() === root.toLowerCase()))
       throw new Error('duplicate')
-    if (
-      (home.toLowerCase() + '\\').startsWith(root.toLowerCase() + '\\') ||
-      root.toLowerCase() === home.toLowerCase()
-    )
-      throw Error()
+    if (pathsOverlap(profile, root)) throw new InputError('Проект пересекается с профилем монитора')
     const p: Project = {
       id: randomUUID(),
       path: root,
@@ -274,18 +297,20 @@ export function createStore(home: string, notify: () => void) {
       error: '',
     }
     save(p)
-    return projects.get(p.id)
+    return projects.get(p.id)!
   }
-  function createProject(parent: string, name: string) {
+  function createProject(parent: unknown, name: unknown) {
     const clean = typeof name === 'string' ? name.trim() : ''
     if (!/^[\p{L}\d][\p{L}\d ._+-]{0,79}$/u.test(clean) || ['.', '..'].includes(clean))
-      throw Error('Укажите короткое имя новой директории без вложенных путей')
+      throw new InputError('Укажите короткое имя новой директории без вложенных путей')
     const root = join(local(parent), clean)
-    if (fs.existsSync(root)) throw Error('Такая директория уже существует')
+    if (pathsOverlap(profile, root)) throw new InputError('Проект пересекается с профилем монитора')
+    if (fs.existsSync(root)) throw new InputError('Такая директория уже существует')
     fs.mkdirSync(join(root, 'docs'), { recursive: true })
     const files: Record<string, string> = {
       'AGENTS.md': '# Инструкции проекта\n\nЗдесь будут храниться правила работы AI-агентов.\n',
-      'docs/PROJECT.md': '# Проект\n\n## Цель\n\nОпишите цель проекта.\n\n## Команды\n\nДобавьте команды запуска и проверки.\n',
+      'docs/PROJECT.md':
+        '# Проект\n\n## Цель\n\nОпишите цель проекта.\n\n## Команды\n\nДобавьте команды запуска и проверки.\n',
       'docs/ARCHITECTURE.md': '# Архитектура\n\nДокументатор будет поддерживать этот файл по мере работы.\n',
       'docs/STATE.md': '# Состояние\n\n## Точка продолжения\n\nПроект создан, задачи ещё не выполнялись.\n',
       'docs/TASKS.md': '# Задачи\n\n## В плане\n\n## В работе\n\n## Готово\n',
@@ -305,7 +330,14 @@ export function createStore(home: string, notify: () => void) {
       ...JSON.parse(String(r.data)),
     })
   if (!get('initialized')) {
-    if (!process.env.MONITOR_HOME) add(process.cwd())
+    // Подключаем каталог монитора только при обычном запуске из его корня:
+    // случайный cwd (чужой каталог, корень диска) не должен стать проектом.
+    const root = !process.env.MONITOR_HOME && initialProject(process.cwd())
+    if (root) {
+      try {
+        add(root)
+      } catch {}
+    }
     set('initialized', true)
   }
   let timer: NodeJS.Timeout
@@ -319,8 +351,7 @@ export function createStore(home: string, notify: () => void) {
           .catch(() => (diagnostics.Windows = 'Список процессов или портов недоступен'))
         for (const p of projects.values())
           if (!p.paused && !p.archived && (p.error || !fs.existsSync(p.path))) dirty.add(p.id)
-        if (db.prepare('DELETE FROM events WHERE time<?').run(new Date(cutoff()).toISOString()).changes)
-          revision++
+        pruneEvents()
         db.prepare('DELETE FROM metrics WHERE t<?').run(Math.max(cutoff(), Date.now() - 30 * 86400000))
         db.prepare('DELETE FROM codex_account_metrics WHERE time<?').run(new Date(cutoff()).toISOString())
         db.prepare('INSERT OR REPLACE INTO metrics VALUES(?,?)').run(
@@ -376,12 +407,14 @@ export function createStore(home: string, notify: () => void) {
     const tomorrow = new Date(today)
     tomorrow.setDate(today.getDate() + 1)
     const { total } = codexTokens.get(today.toISOString(), tomorrow.toISOString())!
+    const count = db.prepare('SELECT COUNT(*) n FROM events').get()!
+    const high = db.prepare('SELECT COALESCE(MAX(id),0) high FROM events').get()!
     return {
-      settings: { ...settings, kimiKey: settings.kimiKey ? '••••••' : '' },
+      settings: publicSettings(),
       projects: [...projects.values()],
       diagnostics,
       system,
-      version: '1.8.0',
+      version: appVersion,
       events:
         after === undefined
           ? cache
@@ -389,9 +422,13 @@ export function createStore(home: string, notify: () => void) {
               .prepare('SELECT id,project,data FROM events WHERE id>? ORDER BY id DESC LIMIT 2000')
               .all(after)
               .map(decode),
-      count: db.prepare('SELECT COUNT(*) n FROM events').get()!.n,
+      count: Number(count.n),
+      history: { generation: historyGeneration, cutoff: retainedSince, high: Number(high.high) },
       kimiQuota,
-      codexQuota: codexQuota && { time: String(codexQuota.time), limits: JSON.parse(String(codexQuota.limits)) },
+      codexQuota: codexQuota && {
+        time: String(codexQuota.time),
+        limits: JSON.parse(String(codexQuota.limits)),
+      },
       codexTokensToday: typeof total === 'number' ? total : undefined,
     }
   }
@@ -405,10 +442,21 @@ export function createStore(home: string, notify: () => void) {
     state,
     tick,
     settings,
-    update(id: string, data: any) {
+    update(id: string, data: unknown) {
       const p = projects.get(id)
-      if (!p) throw Error()
-      save(validated(p, data, ['name', 'icon', 'color', 'favorite', 'paused', 'archived', 'budget', 'muted']))
+      if (!p) throw new InputError('Проект не найден')
+      save(
+        validated(p, object(data), [
+          'name',
+          'icon',
+          'color',
+          'favorite',
+          'paused',
+          'archived',
+          'budget',
+          'muted',
+        ]),
+      )
       return projects.get(id)
     },
     remove(id: string) {
@@ -419,28 +467,30 @@ export function createStore(home: string, notify: () => void) {
       db.prepare('DELETE FROM codex_cursor WHERE project=?').run(id)
       revision++
     },
-    configure(data: any) {
+    configure(value: unknown) {
+      let data = object(value)
       if (data?.kimiKey === '••••••') {
         data = { ...data }
         delete data.kimiKey
       }
-      settings = validated(settings, data, Object.keys(defaults))
+      settings = validated(settings, data, Object.keys(defaults) as (keyof Settings)[], defaults)
       set('settings', settings)
-      if (db.prepare('DELETE FROM events WHERE time<?').run(new Date(cutoff()).toISOString()).changes)
-        revision++
-      return settings
+      pruneEvents()
+      return publicSettings()
     },
     clear() {
       db.exec('DELETE FROM codex_account_metrics')
       floor = Date.now()
       set('floor', floor)
       db.exec('DELETE FROM events;DELETE FROM metrics')
+      historyGeneration = randomUUID()
+      retainedSince = floor
       revision++
     },
-    history(before: number) {
+    history(before: number, after = 0) {
       return db
-        .prepare('SELECT id,project,data FROM events WHERE id<? ORDER BY id DESC LIMIT 2000')
-        .all(before)
+        .prepare('SELECT id,project,data FROM events WHERE id<? AND id>? ORDER BY id DESC LIMIT 2000')
+        .all(before, after)
         .map(decode)
     },
     close() {

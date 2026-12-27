@@ -12,13 +12,26 @@ const line = (type: string, payload: object) =>
   JSON.stringify({ timestamp: '2026-01-02T03:04:05.123Z', type, payload }) + '\n'
 const msg = (type: string, data = {}) => line('event_msg', { type, ...data })
 test('Codex limits: normalize current and compatible rate limit shapes', () => {
-  assert.deepEqual(normalizeCodexLimits({ rate_limits: { primary: { used_percent: 8, window_minutes: 300, resets_at: 1 }, secondary: { used_percent: 2, window_minutes: 10080, resets_at: 2 } } }), {
-    plan_type: undefined,
-    primary: { used_percent: 8, window_minutes: 300, resets_at: 1 },
-    secondary: { used_percent: 2, window_minutes: 10080, resets_at: 2 },
-    credits: undefined,
-  })
-  assert.equal(normalizeCodexLimits({ info: { rateLimits: { primary: { usedPercent: 4, windowMinutes: 300, resetsAt: 3 } } } })?.primary?.used_percent, 4)
+  assert.deepEqual(
+    normalizeCodexLimits({
+      rate_limits: {
+        primary: { used_percent: 8, window_minutes: 300, resets_at: 1 },
+        secondary: { used_percent: 2, window_minutes: 10080, resets_at: 2 },
+      },
+    }),
+    {
+      plan_type: undefined,
+      primary: { used_percent: 8, window_minutes: 300, resets_at: 1 },
+      secondary: { used_percent: 2, window_minutes: 10080, resets_at: 2 },
+      credits: undefined,
+    },
+  )
+  assert.equal(
+    normalizeCodexLimits({
+      info: { rateLimits: { primary: { usedPercent: 4, windowMinutes: 300, resetsAt: 3 } } },
+    })?.primary?.used_percent,
+    4,
+  )
 })
 function fixture(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), 'monitor-codex-'))

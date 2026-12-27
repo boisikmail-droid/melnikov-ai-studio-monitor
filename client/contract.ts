@@ -20,7 +20,7 @@ export interface Props {
   events: Row[]
   projects: Project[]
   go: (page: string, project?: string, search?: string, action?: 'compose') => void
-  post: (route: string, data: any) => Promise<any>
+  post: (route: string, data: unknown) => Promise<any>
   theme: string
   setTheme: (s: string) => void
 }

@@ -24,6 +24,8 @@ emit({
 })
 emit({
   role: 'assistant',
-  content: readonly ? 'Прочитал файл и проверил содержимое.' : 'Создал файл folder/note.txt и проверил результат.',
+  content: readonly
+    ? 'Прочитал файл и проверил содержимое.'
+    : 'Создал файл folder/note.txt и проверил результат.',
 })
 emit({ role: 'meta', type: 'session.resume_hint', session_id: 'session_test' })

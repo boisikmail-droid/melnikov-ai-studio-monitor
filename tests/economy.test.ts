@@ -1,6 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildPrompt, compactLog, estimates, suggest, tokens, available } from '../server/economy.ts'
+import {
+  buildPrompt,
+  checkpointText,
+  compactLog,
+  estimates,
+  simpleEdit,
+  suggest,
+  tokens,
+  available,
+} from '../server/economy.ts'
 import type { Job, StudioRole } from '../shared.ts'
 
 const pool: StudioRole[] = [
@@ -110,4 +119,33 @@ test('Журнал сжимается только вместе с диагно�
       ? `RTK: ${tokens(log)} → ${tokens(out)} (${out === log ? 'исходный текст сохранён' : 'журнал сокращён'})`
       : 'RTK не установлен, журнал передан без сжатия',
   )
+})
+
+test('Контрольная точка передаёт только проверяемое состояние этапа', () => {
+  const text = checkpointText({
+    ...pool[1],
+    status: 'Завершён',
+    attempt: 1,
+    files: ['src/app.ts', 'src/app.ts'],
+    checks: ['npm test'],
+    result: 'Готово',
+  })
+  assert.match(text, /Статус: Завершён/)
+  assert.match(text, /Файлы: src\/app\.ts/)
+  assert.match(text, /Проверки: npm test/)
+  assert.doesNotMatch(text, /undefined/)
+})
+
+test('Составные поручения не получают рекомендацию одиночной правки', () => {
+  for (const q of [
+    'Измени цвет во всех файлах',
+    'Переименуй компонент во всём проекте',
+    'Измени цвет кнопки. Добавь тесты',
+  ]) {
+    assert.equal(simpleEdit(q), false)
+    assert.deepEqual(suggest('ECO', q, pool).roles, ['dev', 'qa'])
+  }
+  assert.equal(simpleEdit('Измени цвет заголовка кнопки'), true)
+  assert.equal(simpleEdit('Измени цвет и текст в нескольких файлах'), false)
+  assert.equal(simpleEdit('Проверь безопасность авторизации без записи'), false)
 })

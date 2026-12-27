@@ -90,9 +90,9 @@ const psExe = () => {
 // производительности GPU (Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine).
 // Запасной: только список адаптеров + nvidia-smi для загрузки.
 const gpuScript = [
-  "$adapters = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name })",
+  '$adapters = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name })',
   '$sums = @{}',
-  "Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine | ForEach-Object {",
+  'Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine | ForEach-Object {',
   "  if ($_.Name -match 'phys_(\\d+)') {",
   '    $p = [int]$Matches[1]',
   '    $sums[$p] = [math]::Round($sums[$p] + $_.UtilizationPercentage, 1)',
@@ -102,7 +102,7 @@ const gpuScript = [
   'if ($count -gt 0) {',
   '  for ($i = 0; $i -lt $count; $i++) {',
   '    $name = $adapters[$i]',
-  '    if (-not $name) { $name = \'GPU \' + $i }',
+  "    if (-not $name) { $name = 'GPU ' + $i }",
   '    $load = 0',
   '    if ($sums.ContainsKey($i)) { $load = $sums[$i] }',
   '    Write-Output ($i.ToString() + "`t" + $name + "`t" + $load.ToString())',

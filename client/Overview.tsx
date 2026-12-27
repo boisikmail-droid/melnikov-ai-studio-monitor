@@ -241,26 +241,25 @@ function Host({ state, go }: Pick<Props, 'state' | 'go'>) {
       <Meter label="Процессор" icon={Cpu} color="var(--accent)" value={sys.cpu} />
       <Meter label="Память" icon={Gauge} color="var(--blue)" value={sys.ram} />
       {sys.gpus?.map((gpu, i) => (
-        <Meter
-          key={gpu.id || i}
-          label={gpu.name}
-          icon={Gpu}
-          color="var(--green)"
-          value={gpu.load}
-        />
+        <Meter key={gpu.id || i} label={gpu.name} icon={Gpu} color="var(--green)" value={gpu.load} />
       ))}
       <div title={latest ? 'Codex · ' + stamp(latest.time) : 'Нет сведений о лимите'}>
         <div className="stack">
-          {codexWindows.map((window, index) => window && (
-            <Meter
-              key={index}
-              label={'Codex · ' + codexWindowName(window.window_minutes, index)}
-              icon={Coins}
-              color="var(--purple)"
-              value={window.used_percent}
-            />
-          ))}
-          {!codexWindows.some(Boolean) && <Meter label="Codex · 5 часов" icon={Coins} color="var(--purple)" />}
+          {codexWindows.map(
+            (window, index) =>
+              window && (
+                <Meter
+                  key={index}
+                  label={'Codex · ' + codexWindowName(window.window_minutes, index)}
+                  icon={Coins}
+                  color="var(--purple)"
+                  value={window.used_percent}
+                />
+              ),
+          )}
+          {!codexWindows.some(Boolean) && (
+            <Meter label="Codex · 5 часов" icon={Coins} color="var(--purple)" />
+          )}
         </div>
       </div>
       <div className="row spread">
@@ -271,10 +270,7 @@ function Host({ state, go }: Pick<Props, 'state' | 'go'>) {
         <div className="stack">
           {quota.windows.map((w) =>
             w.ratio !== undefined ? (
-              <div
-                key={w.label}
-                title={w.reset ? 'Сброс · ' + stamp(w.reset) : w.label}
-              >
+              <div key={w.label} title={w.reset ? 'Сброс · ' + stamp(w.reset) : w.label}>
                 <Meter
                   label={'Kimi · ' + w.label}
                   icon={Sparkles}
@@ -283,7 +279,11 @@ function Host({ state, go }: Pick<Props, 'state' | 'go'>) {
                 />
               </div>
             ) : (
-              <div key={w.label} className="row spread muted" title={w.reset ? 'Сброс · ' + stamp(w.reset) : ''}>
+              <div
+                key={w.label}
+                className="row spread muted"
+                title={w.reset ? 'Сброс · ' + stamp(w.reset) : ''}
+              >
                 <span className="row">
                   <Sparkles />
                   {'Kimi · ' + w.label}
@@ -309,11 +309,7 @@ function Host({ state, go }: Pick<Props, 'state' | 'go'>) {
           Kimi · сегодня
         </span>
         {requests
-          ? number(requests) +
-            ' запросов · пик ' +
-            number(peak) +
-            '/ч' +
-            (stops ? ' · стопы ' + stops : '')
+          ? number(requests) + ' запросов · пик ' + number(peak) + '/ч' + (stops ? ' · стопы ' + stops : '')
           : 'нет данных'}
       </div>
       <div className="row spread muted">
