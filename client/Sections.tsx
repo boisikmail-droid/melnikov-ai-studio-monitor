@@ -6,7 +6,9 @@ import { agents, alerts, kinds } from './model'
 import Resources from './Resources'
 import Settings from './Settings'
 import { People } from './People'
+import { latestMeaningfulEvent } from './jobObservation'
 import AgentBuilder from './AgentBuilder'
+import { timingText, usageText } from './economyMetrics'
 const date = (s?: string) => (s ? new Date(s).toLocaleString('ru-RU') : '—')
 const match = (v: any, q: string) => JSON.stringify(v).toLowerCase().includes(q.trim().toLowerCase())
 const status = ['В плане', 'В работе', 'На проверке', 'Заблокировано', 'Готово']
@@ -20,6 +22,13 @@ const labels: Record<string, string> = {
   stop: 'Остановка',
   spawn: 'Запуск агента',
   usage: 'Токены',
+  timing: 'Хронометраж',
+  git: 'Git',
+  skill: 'Навыки Studio',
+  graph: 'Graphify',
+  question: 'Вопрос исполнителя',
+  answer: 'Ответ пользователя',
+  questionCancelled: 'Вопрос отменён',
   limits: 'Лимиты',
   test: 'Проверка',
   prompt: 'Пользователь',
@@ -99,9 +108,15 @@ function Team(p: Props) {
     const es = a.events,
       latest = es[0],
       start = es.find((e) => e.type === 'start')?.time,
-      end = es.find((e) => ['finish', 'stop'].includes(e.type) && (!start || e.time >= start))?.time
+      end = es.find(
+        (e) => ['finish', 'stop', 'question', 'blocked'].includes(e.type) && (!start || e.time >= start),
+      )?.time
     const model = es.find((e) => e.model),
       job = es.find((e) => ['assignment', 'prompt'].includes(e.type))
+    const linked = es
+      .map((e) => p.state.studio?.jobs.find((j) => j.id === e.task && j.project === a.project))
+      .find(Boolean)
+    const action = latestMeaningfulEvent(es)
     const project = p.projects.find((x) => x.id === a.project)
     const state = a.status
     const docs =
@@ -114,10 +129,21 @@ function Team(p: Props) {
         : '—'
     const totals = es.filter((e) => (e.localUsage || e.usage)?.total != null)
     const text = es.filter(
-      (e) => e.text && ['assignment', 'prompt', 'instruction', 'reply', 'message'].includes(e.type),
+      (e) =>
+        e.text &&
+        [
+          'assignment',
+          'prompt',
+          'instruction',
+          'reply',
+          'message',
+          'question',
+          'answer',
+          'questionCancelled',
+        ].includes(e.type),
     )
     return (
-      <details className="panel agentCard" key={a.id} open={q === a.id || undefined}>
+      <details className="panel agentCard" key={a.project + '/' + a.id} open={q === a.id || undefined}>
         <summary>
           <div className="row">
             <Bot />
@@ -127,10 +153,21 @@ function Team(p: Props) {
           <p className="muted">
             {project?.name} · {a.role} · {model?.model || 'Модель неизвестна'}
           </p>
-          <div className="clamp">{job?.text || job?.title || 'Поручение недоступно'}</div>
-          <p className="muted">
-            {date(latest.time)} · {latest.title}
-          </p>
+          <div className="agentTaskTitle">
+            <small>Задача</small>
+            <b>{linked?.title || job?.title || job?.text || 'Поручение недоступно'}</b>
+          </div>
+          <div className="workerAction stack">
+            <small>Последнее подтверждённое действие</small>
+            <strong>{action?.title || 'Нет зарегистрированного действия'}</strong>
+            {action && (
+              <small>
+                {date(action.time)}
+                {action.actionStatus ? ' · ' + action.actionStatus : ''}
+                {action.file && !action.title.includes(action.file) ? ' · ' + action.file : ''}
+              </small>
+            )}
+          </div>
         </summary>
         <div className="stack">
           <small>
@@ -187,7 +224,11 @@ function Team(p: Props) {
           <details>
             <summary>История запусков · {es.filter((e) => e.type === 'start').length}</summary>
             {es
-              .filter((e) => ['start', 'finish', 'stop', 'error'].includes(e.type))
+              .filter((e) =>
+                ['start', 'finish', 'stop', 'error', 'question', 'answer', 'questionCancelled'].includes(
+                  e.type,
+                ),
+              )
               .map((e) => (
                 <p key={e.id}>
                   {date(e.time)} · {e.title}
@@ -208,12 +249,16 @@ function Team(p: Props) {
       </details>
     )
   }
-  function branch(id: string, seen: string[]): React.ReactNode {
+  function branch(id: string, seen: string[], project?: string): React.ReactNode {
     return list
-      .filter((a) => a.parent === id || (!id && !list.some((b) => b.id === a.parent)))
-      .filter((a) => !seen.includes(a.id))
+      .filter(
+        (a) =>
+          (!project || a.project === project) &&
+          (a.parent === id || (!id && !list.some((b) => b.project === a.project && b.id === a.parent))),
+      )
+      .filter((a) => !seen.includes(a.project + '/' + a.id))
       .map((a) => (
-        <div className="branch" key={a.id}>
+        <div className="branch" key={a.project + '/' + a.id}>
           <button
             onClick={() => {
               set(0)
@@ -225,7 +270,7 @@ function Team(p: Props) {
             {a.name} · {a.role} · {a.status}{' '}
             {a.events[0].documented?.status && ' · По документам — ' + a.events[0].documented.status}
           </button>
-          {branch(a.id, [...seen, a.id])}
+          {branch(a.id, [...seen, a.project + '/' + a.id], a.project)}
         </div>
       ))
   }
@@ -411,7 +456,7 @@ function Feed(p: Props) {
       )
   const rows = all.filter(
     (e) =>
-      (!agent || agent === e.session) &&
+      (!agent || agent === e.project + '/' + e.session) &&
       (!kind || kind === e.type) &&
       (!from || stamp(e.time) >= from) &&
       (!to || stamp(e.time) <= to) &&
@@ -445,7 +490,7 @@ function Feed(p: Props) {
             <select value={agent} onChange={(e) => a(e.target.value)}>
               <option value="">Все агенты</option>
               {agents(p.events, p.state).map((x) => (
-                <option key={x.id} value={x.id}>
+                <option key={x.project + '/' + x.id} value={x.project + '/' + x.id}>
                   {x.name} · {x.id.slice(-6)}
                 </option>
               ))}
@@ -503,7 +548,9 @@ function Feed(p: Props) {
                       <b>
                         {e.title} {e.file}
                       </b>
-                      {e.usage && <span className="badge">{num(e.usage.total)}</span>}
+                      {(e.localUsage || e.usage) && (
+                        <span className="badge">{num((e.localUsage || e.usage)?.total)}</span>
+                      )}
                     </div>
                     {prompts && <p className="clamp">{e.text || 'Текст недоступен'}</p>}
                   </summary>
@@ -512,11 +559,9 @@ function Feed(p: Props) {
                       {e.source} · {e.session || 'Без сессии'} · {e.time}
                     </small>
                     {e.text && <Text text={e.text} />}
-                    {e.usage && (
-                      <p>
-                        Вход {num(e.usage.input)} · выход {num(e.usage.output)} · кеш {num(e.usage.cached)} ·
-                        рассуждения {num(e.usage.reasoning)}
-                      </p>
+                    {e.timing && <p>{timingText(e.timing)}</p>}
+                    {(e.localUsage || e.usage) && (
+                      <p>{usageText((e.localUsage || e.usage)!) || 'Расход не сообщён'}</p>
                     )}
                     {e.limits && <pre>{JSON.stringify(e.limits, null, 2)}</pre>}
                     <div className="toolbar">

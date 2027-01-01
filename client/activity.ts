@@ -26,9 +26,8 @@ export function activity(events: Row[], jobs: Job[], now: number, since: number)
     const time = Date.parse(e.time)
     if (!Number.isFinite(time) || time > now) continue
     if (e.type === 'start') {
-      const job = ['Студия · App Server', 'Студия · Ollama'].includes(e.source || '')
-        ? byJob.get(e.task || '')
-        : undefined
+      const candidate = e.source?.startsWith('Студия · ') ? byJob.get(e.task || '') : undefined
+      const job = candidate?.project === e.project ? candidate : undefined
       const span = {
         key: e.key,
         project: e.project,
@@ -57,8 +56,15 @@ export function activity(events: Row[], jobs: Job[], now: number, since: number)
           .trim()
           .slice(0, 100) || s.title
     }
-    if (e.type === 'finish' || e.type === 'stop' || e.type === 'blocked') {
-      s.status = e.type === 'blocked' ? 'Заблокировано' : e.type === 'finish' ? 'Завершён' : 'Прервано'
+    if (e.type === 'finish' || e.type === 'stop' || e.type === 'blocked' || e.type === 'question') {
+      s.status =
+        e.type === 'question'
+          ? 'Ожидает ответа'
+          : e.type === 'blocked'
+            ? 'Заблокировано'
+            : e.type === 'finish'
+              ? 'Завершён'
+              : 'Прервано'
       pending.delete(key)
     }
   }

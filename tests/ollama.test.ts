@@ -4,7 +4,255 @@ import fs from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { tokens } from '../server/economy.ts'
-import { checkLocal, executeLocal, localFiles } from '../server/ollama.ts'
+import { checkLocal, executeLocal, localFiles, prepareLocal, qwen } from '../server/ollama.ts'
+
+test('Qwen 3.5: прогрев, план и команды используют один профиль без скрытых рассуждений', async (t) => {
+  const model = 'qwen3.5:9b'
+  const requests: Record<string, any>[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/version')) return Response.json({ version: '1' })
+    if (url.endsWith('/show'))
+      return Response.json({ details: { family: 'qwen35' }, capabilities: ['completion', 'thinking'] })
+    const body = JSON.parse(String(init.body))
+    requests.push(body)
+    if (!body.format)
+      return Response.json({ done: true, message: { content: body.think === false ? 'OK' : '' } })
+    const content = body.format.properties.steps
+      ? '{"steps":[{}]}'
+      : '{"action":"finish","path":"","text":"OK","find":""}'
+    return Response.json({ message: { content } })
+  })
+  await prepareLocal(undefined, model)
+  for (const planning of [true, false])
+    await executeLocal({
+      cwd: fs.realpathSync(process.cwd()),
+      model,
+      write: false,
+      planning,
+      pool: ['dev'],
+      prompt: 'test',
+      signal: new AbortController().signal,
+      report: () => {},
+    })
+  assert.equal(requests.length, 3)
+  for (const req of requests) {
+    assert.equal(req.model, model)
+    assert.equal(req.think, false)
+    assert.equal(req.options.num_ctx, 16384)
+  }
+  assert.match(requests[2].messages[0].content, /"path":"app.js"/)
+})
+
+test('Только для неявного выбора модели при 404 разрешён переход на локальную 7B', async (t) => {
+  const asked: string[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const model = JSON.parse(String(init.body)).model
+    asked.push(model)
+    return model === 'studio-qwen:7b'
+      ? Response.json({ details: { family: 'qwen2' }, capabilities: ['completion'] })
+      : Response.json({}, { status: 404 })
+  })
+  const signal = new AbortController().signal
+  await assert.rejects(checkLocal(signal, 'missing:9b'), /404/)
+  assert.deepEqual(asked, ['missing:9b'])
+  if (!process.env.STUDIO_QWEN_MODEL) assert.equal((await checkLocal(signal)).name, 'studio-qwen:7b')
+})
+
+test('Qwen исправляет ошибку синтаксиса до записи и не выходит за пределы назначения', async (t) => {
+  const cwd = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'studio-guard-')))
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
+  const todo = [
+    ['wrong.js', 'export const a = 0'],
+    ['right.js', 'export const = ;'],
+    ['right.js', 'export const a = 2'],
+  ]
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/show'))
+      return Response.json({ details: { family: 'qwen35' }, capabilities: ['completion', 'thinking'] })
+    const pair = todo.shift()
+    if (pair) assert.deepEqual(fs.readdirSync(cwd), [])
+    const content = JSON.stringify(
+      pair
+        ? { action: 'create', path: pair[0], text: pair[1], find: '' }
+        : { action: 'finish', text: 'OK', path: '', find: '' },
+    )
+    return Response.json({ message: { content } })
+  })
+  await executeLocal({
+    cwd,
+    write: true,
+    implementation: true,
+    targetFile: 'right.js',
+    signal: new AbortController().signal,
+    prompt: 'test',
+    report: () => {},
+  })
+  assert.deepEqual(fs.readdirSync(cwd), ['right.js'])
+  assert.equal(fs.readFileSync(join(cwd, 'right.js'), 'utf8'), 'export const a = 2')
+})
+
+test('Одна и та же выбранная Qwen проверяется, запускается и попадает в журнал', async (t) => {
+  const model = 'qwen2.5-coder:7b'
+  const models: string[] = []
+  const requests: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)).model)
+    if (String(url).endsWith('/show'))
+      return Response.json({ details: { family: 'qwen2' }, capabilities: ['completion'] })
+    return Response.json({
+      message: { content: JSON.stringify({ action: 'finish', path: '', text: 'OK', find: '' }) },
+    })
+  })
+  await executeLocal({
+    cwd: fs.realpathSync(process.cwd()),
+    model,
+    write: false,
+    prompt: 'Test',
+    signal: new AbortController().signal,
+    report: (s) => {
+      if (s.model) models.push(s.model)
+    },
+  })
+  assert.deepEqual(requests, [model, model])
+  assert.deepEqual(models, [model])
+})
+
+test('Ошибки синтаксиса Qwen не портят существующий index.html и не создают битый модуль', (t) => {
+  const cwd = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'studio-source-')))
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
+  const files = localFiles(cwd, true, true)
+  const html = '<script>const x = 1</script>'
+  files.act('create', 'index.html', html, '')
+  files.act('read', 'index.html', '', '')
+  assert.throws(
+    () => files.act('replace', 'index.html', 'const x = ;', 'const x = 1'),
+    /синтаксическая ошибка/,
+  )
+  assert.equal(files.read('index.html'), html)
+  assert.throws(() => files.act('create', 'module.ts', 'export const = ;', ''), /Синтаксическая ошибка/)
+  assert.equal(fs.existsSync(join(cwd, 'module.ts')), false)
+})
+
+test('Qwen после повторного чтения один раз уточняет обещание replace и проверяет фактическую запись', async (t) => {
+  const cwd = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'studio-repeat-')))
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
+  const path = 'index.html',
+    file = join(cwd, path)
+  const source = '<article>sample</article>'.repeat(580) + '<h1>Каталог</h1>'
+  fs.writeFileSync(file, source)
+  const read = { action: 'read', path, find: '', text: '' }
+  const blocked = {
+    action: 'blocked',
+    path: '',
+    find: '',
+    text: 'Повторное чтение не требуется. Использую replace для точечной правки.',
+  }
+  const replies = [
+    read,
+    { ...read, find: 'Каталог' },
+    { ...read, find: 'Каталог' },
+    blocked,
+    { action: 'replace', path, find: '<h1>Каталог</h1>', text: '<h1>Список</h1>' },
+    { ...blocked, action: 'finish', text: 'Обновлено' },
+  ]
+  const requests: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/show'))
+      return Response.json({ details: { family: 'qwen35' }, capabilities: ['completion', 'thinking'] })
+    requests.push(String(init.body))
+    return Response.json({ message: { content: JSON.stringify(replies.shift()) } })
+  })
+  const run = () =>
+    executeLocal({
+      cwd,
+      write: true,
+      implementation: true,
+      prompt: 'Переименуй заголовок',
+      signal: new AbortController().signal,
+      report: () => {},
+    })
+  assert.match(await run(), /Изменённые файлы: index\.html/)
+  assert.match(requests[1], /Каталог/)
+  assert.equal(fs.readFileSync(file, 'utf8'), source.replace('Каталог', 'Список'))
+  replies.push(read, read, blocked, blocked)
+  assert.match(await run(), /^БЛОКИРОВКА/)
+  assert.equal(replies.length, 0)
+  replies.push(read, read, { ...blocked, text: 'Нет доступа к файлу' })
+  assert.match(await run(), /Нет доступа/)
+  assert.equal(requests.length, 13)
+})
+
+test('Qwen: повтор диапазона восстанавливает обещанную замену один раз, но не реальный отказ', async (t) => {
+  const cwd = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'studio-range-retry-')))
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
+  const path = 'archive.js'
+  const source = '// archive\n'.repeat(2500) + 'const qty = 1\n'
+  const file = join(cwd, path)
+  const range = { action: 'range', path, find: '2501-2501', text: '' }
+  const promise = { action: 'blocked', path: '', find: '', text: 'Использую replace для исправления.' }
+  const denied = { ...promise, text: 'Нет доступа. Не применю replace.' }
+  const replace = { action: 'replace', path, find: 'qty = 1', text: 'qty = 2' }
+  const finish = { ...promise, action: 'finish', text: 'Готово' }
+  const replies: (typeof range)[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/show'))
+      return Response.json({ details: { family: 'qwen35' }, capabilities: ['completion', 'thinking'] })
+    const next = replies.shift()
+    assert.ok(next, 'Unexpected extra model request')
+    const body = JSON.parse(String(init.body))
+    assert.ok(body.format.properties.action.enum.includes(next.action))
+    return Response.json({ message: { content: JSON.stringify(next) } })
+  })
+  const run = () =>
+    executeLocal({
+      cwd,
+      write: true,
+      implementation: true,
+      targetFile: path,
+      prompt: 'Исправь qty',
+      signal: new AbortController().signal,
+      report: () => {},
+    })
+  fs.writeFileSync(file, source)
+  replies.push(range, range, promise, replace, finish)
+  assert.match(await run(), /Изменённые файлы: archive\.js/)
+  assert.equal(fs.readFileSync(file, 'utf8'), source.replace('qty = 1', 'qty = 2'))
+  for (const tail of [[denied], [promise, promise]]) {
+    replies.push(range, range, ...tail)
+    assert.match(await run(), /^БЛОКИРОВКА/)
+    assert.equal(replies.length, 0)
+    assert.equal(fs.readFileSync(file, 'utf8'), source.replace('qty = 1', 'qty = 2'))
+  }
+})
+
+test('Отказ в записи не вызывает повторных запросов Qwen', async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'studio-denied-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  let turns = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (String(url).endsWith('/show'))
+      return Response.json({ details: { family: 'qwen2' }, capabilities: ['completion'] })
+    turns++
+    return Response.json({
+      message: { content: JSON.stringify({ action: 'create', path: 'demo.ts', text: 'ok', find: '' }) },
+    })
+  })
+  t.mock.method(fs, 'writeFileSync', () => {
+    throw Object.assign(Error('denied'), { code: 'EPERM' })
+  })
+  await assert.rejects(
+    executeLocal({
+      cwd: root,
+      write: true,
+      implementation: true,
+      prompt: 'test',
+      signal: new AbortController().signal,
+      report: () => {},
+    }),
+    /EPERM/,
+  )
+  assert.equal(turns, 1)
+})
 
 test('Локальные роли: границы проекта, доступ только к тексту и защита чужих изменений', (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'studio-local-')))
@@ -97,7 +345,7 @@ test('Запуск Qwen поднимает недоступный сервер �
     if (url.endsWith('/show'))
       return Response.json({ details: { family: 'qwen3moe' }, capabilities: ['completion'] })
     assert.equal(url, 'http://127.0.0.1:11434/api/chat')
-    assert.equal(JSON.parse(options.body).model, 'studio-qwen:7b')
+    assert.equal(JSON.parse(options.body).model, qwen)
     return Response.json({ done: true, message: { content: 'OK' } })
   })
   await prepareLocal(async () => {

@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import type { Props } from './contract'
 import { kinds } from './model'
 import { Download, Save, Trash2 } from 'lucide-react'
+import { OpenCodeConnections } from './OpenCodeConnections'
 export default function Settings({ state, post, theme, setTheme }: Props) {
   const [cfg, c] = useState(state.settings),
     [msg, m] = useState(''),
@@ -73,6 +74,7 @@ export default function Settings({ state, post, theme, setTheme }: Props) {
         </button>
         <span role="status">{msg}</span>
       </div>
+      <OpenCodeConnections control={!!state.studio?.control} post={post} />
       <div className="agentGrid">
         <section className="panel stack">
           <h2>Приложение · v{state.version}</h2>
@@ -114,23 +116,13 @@ export default function Settings({ state, post, theme, setTheme }: Props) {
               {label}
             </label>
           ))}
-          <label>
-            Ключ API Kimi · исполнители студии
-            <input
-              type="password"
-              autoComplete="off"
-              value={cfg.kimiKey}
-              placeholder="Не сохранён"
-              onChange={(e) => c({ ...cfg, kimiKey: e.target.value })}
-            />
-          </label>
-          <small>
-            Нужен для ролей Kimi в студии. Подходят платформенный ключ (platform.kimi.ai) и ключ подписки Kimi
-            Code из консоли kimi.ai/code (sk-kimi-…). Хранится в профиле на этом компьютере, в журнал и отчёты
-            не попадает. Задания и файлы передаются в API Moonshot. Для полноценного агента с правкой файлов и
-            запуском команд установите Kimi Code CLI (npm install -g @moonshot-ai/kimi-code) и добавьте роли
-            «Kimi Code · CLI» — они работают через вашу подписку без передачи данных сторонним сервисам.
-          </small>
+          <div className="stage">
+            <strong>Подключения моделей</strong>
+            <p className="muted">
+              Новые задачи работают через OpenCode. Вход и проверка подключения доступны выше; выбор доступной
+              модели находится в Конструкторе. Старые прямые профили сохраняются только для истории.
+            </p>
+          </div>
         </section>
         <section className="panel stack">
           <h2>Бюджеты и уведомления</h2>

@@ -5,6 +5,10 @@ import { Activity, Play, Clock3 } from 'lucide-react'
 import type { Job, Task } from '../shared'
 import type { Props } from './contract'
 import { activity } from './activity'
+import { executableJob } from './executionModels'
+import { branchState, gitOf, managed, projectActive, unmergedJob } from './gitStatus'
+import { projectWaiting } from './questionUi'
+import { graphBusyReason } from './graphifyUi'
 
 function elapsed(ms: number) {
   const m = Math.floor(ms / 60000)
@@ -47,8 +51,20 @@ export default function Center({
     () => activity(p.events, jobs, now, since),
     [p.events, p.state.studio?.jobs, p.project, now, since],
   )
-  const planned = jobs.filter((j) => j.status === 'В плане')
+  const allJobs = p.state.studio?.jobs || []
+  const planned = jobs.filter(
+    (j) =>
+      j.status === 'В плане' &&
+      executableJob(j) &&
+      (!managed(p.projects.find((x) => x.id === j.project)) || !!j.gitManaged) &&
+      !gitOf(j)?.merged &&
+      !projectActive(allJobs, j.project, j.id) &&
+      !projectWaiting(allJobs, j.project, j.id) &&
+      !unmergedJob(allJobs, j.project, j.id) &&
+      !graphBusyReason(p.projects.find((x) => x.id === j.project)),
+  )
   const group = planned.filter((j) => selected.includes(j.id))
+  const independent = new Set(group.map((j) => j.project)).size === group.length
   const free = 4 - (p.state.studio?.jobs.filter(active).reduce((n, j) => n + (j.slots || 1), 0) || 0)
   const name = (id: string) => p.projects.find((x) => x.id === id)?.name || id
   const label = (t: number) =>
@@ -61,6 +77,7 @@ export default function Center({
     ['В работе', tasks.filter((t) => ['В работе', 'Остановка'].includes(t.status))],
     ['В плане', tasks.filter((t) => t.status === 'В плане')],
     ['На проверке', tasks.filter((t) => t.status === 'На проверке')],
+    ['Ожидают ответа', tasks.filter((t) => t.status === 'Ожидает ответа')],
     [
       'Нужны действия',
       tasks.filter(
@@ -73,6 +90,7 @@ export default function Center({
     ],
   ]
   function start() {
+    if (!independent) return
     const list = group
       .map(
         (j) =>
@@ -136,15 +154,17 @@ export default function Center({
             <button
               className="primary"
               onClick={start}
-              disabled={busy || !p.state.studio?.control || group.length < 2 || group.length > free}
+              disabled={
+                busy || !p.state.studio?.control || group.length < 2 || group.length > free || !independent
+              }
             >
               <Play />
               Запустить вместе · {group.length}
             </button>
           </div>
           <small>
-            Свободно мест — {free} из 4. Выберите независимые задачи. В одной папке одновременно разрешено
-            только чтение.
+            Свободно мест — {free} из 4. Выберите независимые задачи из разных проектов. В одном проекте
+            допускается только одна активная задача, включая чтение.
           </small>
           <div className="parallelList">
             {planned.map((j) => (
@@ -152,7 +172,10 @@ export default function Center({
                 <input
                   type="checkbox"
                   checked={selected.includes(j.id)}
-                  disabled={!selected.includes(j.id) && group.length >= free}
+                  disabled={
+                    !selected.includes(j.id) &&
+                    (group.length >= free || group.some((x) => x.project === j.project))
+                  }
                   onChange={(e) =>
                     select(e.target.checked ? [...selected, j.id] : selected.filter((id) => id !== j.id))
                   }
@@ -160,7 +183,8 @@ export default function Center({
                 <span>
                   {j.title}
                   <small>
-                    {name(j.project)} · {j.steps.some((s) => s.write) ? 'Изменение файлов' : 'Только чтение'}
+                    {name(j.project)} · {j.steps.some((s) => s.write) ? 'Изменение файлов' : 'Только чтение'}{' '}
+                    · {branchState(j)}
                   </small>
                 </span>
               </label>

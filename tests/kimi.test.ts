@@ -17,7 +17,16 @@ function project() {
   return dir
 }
 test('Каталог исполнителей содержит Kimi и Kimi Code рядом с Qwen и Codex', () => {
-  assert.deepEqual(providers, ['qwen', 'kimi', 'kimi-code', 'codex'])
+  assert.deepEqual(providers, [
+    'qwen',
+    'kimi',
+    'kimi-code',
+    'codex',
+    'opencode-gpt',
+    'opencode-kimi',
+    'opencode-qwen',
+    'opencode',
+  ])
   const roster = workers([
     { id: 'lead', name: 'Руководитель', write: false, instruction: 'Веди задачу' },
     { id: 'dev', name: 'Разработчик', write: true, instruction: 'Пиши код' },

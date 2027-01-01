@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from 'react'
 import type { Job, KimiQuota, Row, StudioRole } from '../shared'
+import { isGptEvent, isKimiEvent } from './executionModels'
+import {
+  addUsage,
+  usageTotals,
+  usageKeys as keys,
+  usageLabels,
+  usageTotalLabel as display,
+  measured,
+} from './economyMetrics'
+import { SmartEconomy } from './SmartEconomy'
 
 export type Mode = NonNullable<Job['mode']>
 export type Estimate = {
@@ -12,38 +22,14 @@ export type Estimate = {
 export const modes: Mode[] = ['ECO', 'STANDARD', 'MAX']
 const fmt = (value: number) => value.toLocaleString('ru-RU')
 const period = [1, 7, 30]
-const keys = ['total', 'input', 'cached', 'output', 'reasoning'] as const
-const labels = ['Всего', 'Вход', 'Из кеша', 'Выход', 'Рассуждения']
-type Key = (typeof keys)[number]
-function counters() {
-  return { total: 0, input: 0, cached: 0, output: 0, reasoning: 0 }
-}
 function stats() {
-  return {
-    usage: counters(),
-    count: counters(),
-    jobs: new Set<string>(),
-    events: 0,
-    before: 0,
-    after: 0,
-    requests: 0,
-  }
+  return { ...usageTotals(), jobs: new Set<string>(), before: 0, after: 0, requests: 0 }
 }
 type Stats = ReturnType<typeof stats>
 function countUsage(data: Stats, e: Row) {
-  data.events++
-  if (e.task) data.jobs.add(e.task)
-  for (const k of keys) {
-    const value = e.usage?.[k]
-    if (value != null) {
-      data.usage[k] += value
-      data.count[k]++
-    }
-  }
-}
-function display(data: Stats, key: Key) {
-  if (!data.count[key]) return '—'
-  return (data.count[key] === data.events ? '' : '≥ ') + fmt(data.usage[key])
+  if (e.task) data.jobs.add(e.project + '/' + e.task)
+  const usage = e.localUsage || e.usage
+  addUsage(data, usage || {})
 }
 function difference(data: Stats) {
   const amount = data.before - data.after
@@ -69,7 +55,7 @@ export function Suggestions({
       <h3>Сравнение команд</h3>
       <small>«Применить» заменит выбранную команду. Роли можно изменить вручную.</small>
       <small className="muted">
-        Оценка учитывает только текст поручений. Служебные инструкции Codex, вызовы инструментов и ответы
+        Оценка учитывает только текст поручений. Служебные инструкции модели, вызовы инструментов и ответы
         добавят расход.
       </small>
       {estimate.modes.map((item) => (
@@ -102,27 +88,27 @@ export default function Economy({ events, jobs, quota }: { events: Row[]; jobs: 
   }, [])
   const since = clock - days * 86400000
   const data = stats()
-  const local = counters()
+  const local = stats()
   const kimi = stats()
+  const other = stats()
   const groups = new Map([...modes, 'Без режима'].map((mode) => [mode, stats()] as const))
   const byJob = new Map(jobs.map((j) => [j.project + '/' + j.id, j]))
   const tools = new Set<string>()
   for (const e of events) {
-    if (e.localUsage && e.task && Date.parse(e.time) >= since && byJob.has(e.project + '/' + e.task)) {
-      local.total += e.localUsage.total
-      local.input += e.localUsage.input
-      local.output += e.localUsage.output
-    }
-    if (!e.usage || e.type !== 'usage' || !e.task || Date.parse(e.time) < since) continue
+    const at = Date.parse(e.time)
+    const missing =
+      e.type === 'timing' &&
+      ((e.timing?.phase === 'turn' && e.timing.usageKnown === false) ||
+        (e.timing?.phase === 'complete' && e.timing.incomplete === true))
+    const reported = e.type === 'usage' && !!(e.localUsage || e.usage)
+    if (!e.task || !Number.isFinite(at) || at < since || (!reported && !missing)) continue
     const j = byJob.get(e.project + '/' + e.task)
-    if (!j) continue
-    if (e.source === 'Студия · Kimi') {
-      countUsage(kimi, e)
-      continue
-    }
-    if (e.source !== 'Студия · App Server') continue
-    countUsage(data, e)
-    countUsage(groups.get(j.mode || 'Без режима')!, e)
+    if (e.localUsage || (missing && e.model?.startsWith('ollama/'))) countUsage(local, e)
+    else if (isKimiEvent(e)) countUsage(kimi, e)
+    else if (isGptEvent(e)) countUsage(data, e)
+    else if (e.source?.startsWith('Студия · OpenCode')) countUsage(other, e)
+    else continue
+    countUsage(groups.get(j?.mode || 'Без режима')!, e)
   }
   for (const j of jobs) {
     for (const entry of j.optimization || []) {
@@ -136,14 +122,24 @@ export default function Economy({ events, jobs, quota }: { events: Row[]; jobs: 
     }
   }
   const max = Math.max(1, ...Array.from(groups.values(), (d) => d.usage.total))
-  const kimiRun = { stages: 0, requests: 0, tokens: 0, limitStops: 0, hours: new Map<string, number>() }
+  const kimiRun = {
+    stages: 0,
+    requests: 0,
+    tokens: 0,
+    tokenReports: 0,
+    limitStops: 0,
+    hours: new Map<string, number>(),
+  }
   for (const e of events) {
     if (Date.parse(e.time) < since) continue
-    if (e.source !== 'Студия · Kimi' && e.source !== 'Студия · Kimi Code') continue
+    if (!isKimiEvent(e)) continue
     if (e.type === 'start') kimiRun.stages++
     if (e.type === 'usage' && e.usage) {
       kimiRun.requests++
-      kimiRun.tokens += e.usage.total ?? 0
+      if (measured(e.usage.total)) {
+        kimiRun.tokens += e.usage.total
+        kimiRun.tokenReports++
+      }
       const hour = e.time.slice(0, 13)
       kimiRun.hours.set(hour, (kimiRun.hours.get(hour) ?? 0) + 1)
     }
@@ -151,7 +147,7 @@ export default function Economy({ events, jobs, quota }: { events: Row[]; jobs: 
       kimiRun.limitStops++
   }
   const peakHour = Math.max(0, ...kimiRun.hours.values())
-  const perStage = kimiRun.stages ? Math.round(kimiRun.tokens / kimiRun.stages) : null
+  const perStage = kimiRun.stages && kimiRun.tokenReports ? Math.round(kimiRun.tokens / kimiRun.stages) : null
   return (
     <div className="stack economy">
       <div className="row spread">
@@ -171,33 +167,41 @@ export default function Economy({ events, jobs, quota }: { events: Row[]; jobs: 
           ))}
         </div>
       </div>
+      <SmartEconomy events={events} since={since} />
+      <small className="muted">
+        — означает отсутствие данных, 0 — сообщённый ноль, ≥ — известную часть. В OpenCode чтение/запись кеша
+        входят во вход, рассуждения — в выход. Не складывайте вложенные счётчики. Кеш-попадания не означают
+        такой же процент экономии денег или лимита.
+      </small>
       <section className="panel stack">
-        <h3>Qwen · на этом компьютере</h3>
+        <h3>Локальные модели · на этом компьютере</h3>
         <div className="tokenStats">
-          {(['total', 'input', 'output'] as const).map((k) => (
+          {keys.map((k) => (
             <div key={k}>
-              <small>{labels[keys.indexOf(k)]}</small>
-              <strong>{fmt(local[k])}</strong>
+              <small>{usageLabels[k]}</small>
+              <strong>{display(local, k)}</strong>
             </div>
           ))}
         </div>
-        <small>Локальные токены не расходуют лимит Codex. Это объём работы Qwen, а не оценка экономии.</small>
+        <small>
+          Локальные токены не расходуют лимит Codex. Это объём работы локальных моделей, а не оценка экономии.
+        </small>
       </section>
       <section className="panel stack">
-        <h3>Kimi · API</h3>
+        <h3>Kimi · сообщённые токены</h3>
         <div className="tokenStats">
-          {(['total', 'input', 'output'] as const).map((k) => (
+          {keys.map((k) => (
             <div key={k}>
-              <small>{labels[keys.indexOf(k)]}</small>
+              <small>{usageLabels[k]}</small>
               <strong>{display(kimi, k)}</strong>
             </div>
           ))}
         </div>
         <small className="muted">
           {kimi.events
-            ? 'Задач с данными · ' +
+            ? 'Задач с событиями расхода · ' +
               kimi.jobs.size +
-              '. Расход списывается с квоты подписки Kimi Code или баланса платформы.'
+              '. Токены по данным событий, а не остаток квоты.'
             : 'За этот период нет записей расхода Kimi. Запустите задачу с исполнителями Kimi.'}
         </small>
       </section>
@@ -215,7 +219,9 @@ export default function Economy({ events, jobs, quota }: { events: Row[]; jobs: 
                   <strong>
                     {w.ratio !== undefined
                       ? Math.round(w.ratio * 100) + '%'
-                      : fmt(w.used ?? 0) + ' из ' + fmt(w.limit ?? 0)}
+                      : (measured(w.used) ? fmt(w.used) : '—') +
+                        ' из ' +
+                        (measured(w.limit) ? fmt(w.limit) : '—')}
                   </strong>
                 </div>
               ))}
@@ -232,15 +238,15 @@ export default function Economy({ events, jobs, quota }: { events: Row[]; jobs: 
             <strong>{fmt(kimiRun.stages)}</strong>
           </div>
           <div>
-            <small>Запросов модели</small>
+            <small>Событий расхода модели</small>
             <strong>{fmt(kimiRun.requests)}</strong>
           </div>
           <div>
-            <small>Пик запросов в час</small>
+            <small>Пик событий в час</small>
             <strong>{fmt(peakHour)}</strong>
           </div>
           <div>
-            <small>Средний расход этапа</small>
+            <small>Сообщено на этап</small>
             <strong>{perStage == null ? '—' : fmt(perStage)}</strong>
           </div>
           <div>
@@ -249,32 +255,45 @@ export default function Economy({ events, jobs, quota }: { events: Row[]; jobs: 
           </div>
         </div>
         <small className="muted">
-          Окна квоты выше опрашиваются у Kimi каждые 5 минут (кодинг-API сам остаток не отдаёт). Остановки по
-          лимиту — ошибки с признаками 429 или исчерпания квоты. После перезапуска сервера статистика
-          обнуляется.
+          Окна квоты показаны только при наличии ответа поставщика. Запросы — зарегистрированные события
+          usage, не гарантированное число внутренних вызовов. Остановки по лимиту — ошибки с признаками 429
+          или исчерпания квоты.
         </small>
       </section>
       <section className="panel stack">
-        <h3>По данным Codex</h3>
+        <h3>GPT · Codex и OpenCode</h3>
         <div className="tokenStats">
-          {keys.map((key, i) => (
+          {keys.map((key) => (
             <div key={key}>
-              <small>{labels[i]}</small>
+              <small>{usageLabels[key]}</small>
               <strong>{display(data, key)}</strong>
             </div>
           ))}
         </div>
         <small className="muted">
           {data.events
-            ? 'Задач с данными · ' +
+            ? 'Задач с событиями расхода · ' +
               data.jobs.size +
               '. Кеш входит во входные токены, рассуждения входят в выходные. Знак ≥ означает неполные данные.'
             : 'За этот период нет записей расхода по задачам студии. Выберите другой период или запустите задачу.'}
         </small>
       </section>
+      {other.events > 0 && (
+        <section className="panel stack">
+          <h3>Другие модели OpenCode · сообщённые токены</h3>
+          <div className="tokenStats">
+            {keys.map((key) => (
+              <div key={key}>
+                <small>{usageLabels[key]}</small>
+                <strong>{display(other, key)}</strong>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       <div className="grid">
         <section className="panel stack">
-          <h3>Фактический расход по режимам</h3>
+          <h3>Сообщённые токены по режимам</h3>
           {Array.from(groups, ([mode, group]) =>
             mode === 'Без режима' && !group.events ? null : (
               <div key={mode} className="loadItem">
@@ -297,7 +316,8 @@ export default function Economy({ events, jobs, quota }: { events: Row[]; jobs: 
             ),
           )}
           <small className="muted">
-            Суммы зависят от количества и сложности задач. Прочерк означает отсутствие данных.
+            Суммы зависят от количества и сложности задач. «Без режима» включает удалённые карточки с
+            сохранённым журналом. Прочерк означает отсутствие данных.
           </small>
         </section>
         <section className="panel stack">

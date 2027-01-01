@@ -1,13 +1,19 @@
+import { acceptanceContext } from './acceptanceWorkflow.ts'
+import { managedTestPath } from './acceptanceScope.ts'
 import { Tiktoken } from 'js-tiktoken/lite'
 import ranks from 'js-tiktoken/ranks/o200k_base'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import type { Job, StudioRole, Stage } from '../shared.ts'
+import { isOpenCodeProvider, type Job, type StudioRole, type Stage } from '../shared.ts'
 import { parseEdit } from './edit.ts'
 import { checkpointText } from './checkpoint.ts'
-import { planPrompt } from './planner.ts'
+import { commandWriter, plannedOpenCodeTarget, planPrompt } from './planner.ts'
+import { moduleGuide } from './architecture.ts'
 import { redact } from './projects.ts'
+import { memoryPrompt } from './projectMemory.ts'
+import { skillPrompt } from './managedSkills.ts'
+import { clarificationInstruction, clarificationContext } from './questions.ts'
 
 export type Mode = NonNullable<Job['mode']>
 export const modes: Mode[] = ['ECO', 'STANDARD', 'MAX']
@@ -72,17 +78,26 @@ export function suggest(mode: Mode, query: string, pool: StudioRole[]) {
       !!description &&
       simpleEdit(description) &&
       (title === 'Одна правка' || description.startsWith(title) || simpleEdit(title)))
-  const writer = pool.find((r) => r.write && (r.roleId || r.id) !== 'lead')
+  const writers = pool.filter((r) => r.write && (r.roleId || r.id) !== 'lead')
+  const writer = writers.find((r) => (r.roleId || r.id) !== 'docs') || writers[0]
   const qa =
     pool.find((r) => (r.roleId || r.id) === 'qa' && !r.write) ||
     pool.find((r) => !r.write && (r.roleId || r.id) !== 'lead')
   const review = pool.find((r) => (r.roleId || r.id) === 'review' && !r.write)
   const planner = byId('lead')
-  const ecoFastPath = mode === 'ECO' && !readOnly && !high && small
+  // ECO is the user's choice of a compact execution mode. Only a capable CLI writer may
+  // handle a bounded feature in one run; preserve the old conservative Qwen/unknown recommendation.
+  const cohesive =
+    !!writer &&
+    commandWriter(writer) &&
+    !readOnly &&
+    !high &&
+    (mode === 'ECO' || (mode === 'STANDARD' && small))
+  const ecoFastPath = mode === 'ECO' && !readOnly && !high && (small || cohesive)
   const team = [
     (mode === 'MAX' || (high && mode !== 'ECO')) && planner,
     !readOnly && writer,
-    (readOnly || mode !== 'ECO' || high || !ecoFastPath) && qa,
+    (readOnly || high || mode === 'MAX' || (!cohesive && (mode !== 'ECO' || !ecoFastPath))) && qa,
     (mode === 'MAX' || high) && review,
   ].filter((r): r is StudioRole => !!r && (!readOnly || !r.write))
   const roles = [...new Set(team.map((r) => r.id))]
@@ -95,9 +110,13 @@ export function suggest(mode: Mode, query: string, pool: StudioRole[]) {
         ? 'Чувствительное изменение, нужна независимая проверка'
         : mode === 'MAX'
           ? 'Планирование, реализация и независимое ревью'
-          : mode === 'ECO' && small
-            ? 'Локальная правка с самопроверкой'
-            : 'Реализация и проверка результата',
+          : cohesive
+            ? mode === 'ECO'
+              ? 'ECO: предложен один CLI-исполнитель; сложную задачу или независимую проверку задайте отдельным этапом'
+              : 'Один CLI-исполнитель: изменение, подключение и самопроверка'
+            : mode === 'ECO' && small
+              ? 'Локальная правка с самопроверкой'
+              : 'Реализация и проверка результата',
   }
 }
 
@@ -115,17 +134,36 @@ export function simpleEdit(query: string) {
 }
 
 type MapHint = { text: string; files: number; hits: number; tools: string[] }
-export function buildPrompt(j: Job, index: number, context: MapHint, delegatedCheck = false) {
+export function buildPrompt(j: Job, index: number, context: MapHint, delegatedCheck = false, graphText = '') {
   const step = j.steps[index],
     planning = j.plan && !j.plan.approved
   const mode = j.mode || 'STANDARD'
+  const openCode = isOpenCodeProvider(step.provider || j.provider)
+  // Prefer the exact immutable stage contract over role/general project text.
+  // Invalid old plans still fail at the execution boundary.
+  let exactTarget: string | undefined = step.acceptanceRole === 'tester' ? managedTestPath : undefined
+  if (j.plan?.approved && step.acceptanceRole !== 'tester') {
+    try {
+      exactTarget = plannedOpenCodeTarget(step, j.provider)
+    } catch {
+      /* rejected before invocation */
+    }
+  }
+  const exactScope =
+    exactTarget &&
+    'ОБЯЗАТЕЛЬНАЯ ГРАНИЦА ЭТАПА: единственный файл, который можно создавать или редактировать: ' +
+      JSON.stringify(exactTarget) +
+      '. Остальные файлы можно только читать. Общее описание и ссылки на будущие файлы — контекст, не поручение создавать их. После выполнения именно этого файла заверши этап. Если запись другого файла отклонена политикой, не повторяй её и не сообщай, что этот файл создан.'
   const prev = j.steps[0]?.supervision
     ? j.steps.filter(
         (s, i) => i < index && (i === 0 || i === index - 1 || i === index - 2 || s.supervision === 'review'),
       )
     : j.steps.filter((s, i) => (j.plan ? i !== 0 && step.after?.includes(i) : i < index))
   const reviewReports = 2400
-  const reportLimit = step.finalReview ? Math.floor(reviewReports / Math.max(1, prev.length)) : 900
+  const reportLimit = Math.min(
+    900,
+    Math.floor((step.finalReview ? reviewReports : 4800) / Math.max(1, prev.length)),
+  )
   const tools = [...context.tools, 'tiktoken']
   function format(compact: boolean) {
     const reports = new Set<string>()
@@ -147,17 +185,80 @@ export function buildPrompt(j: Job, index: number, context: MapHint, delegatedCh
       .join('\n')
     const same = j.description.startsWith(j.title)
     return [
+      exactScope,
+      acceptanceContext(j, index),
       'Роль: ' + step.name,
-      planning ? planPrompt(j.plan!.pool, mode, j.finalReview) : step.instruction,
+      planning
+        ? planPrompt(
+            j.plan!.pool,
+            mode,
+            j.finalReview,
+            j.provider,
+            step.prompt ? step : undefined,
+            !!j.acceptance,
+          )
+        : step.instruction,
+      !planning && step.write && step.acceptanceRole !== 'tester' && !delegatedCheck && moduleGuide,
+      !planning &&
+        !delegatedCheck &&
+        commandWriter(step, j.provider) &&
+        'Выполни изменение и, только если это входит в текущий контракт, подключи его; сделай одну достаточную самопроверку. Не забегай в другие утверждённые этапы. Не повторяй успешную проверку без изменения кода или нового критерия. Не расширяй поручение лишними этапами и правками документации; сохрани явно заданные пользователем требования и границы плана.',
+      !planning &&
+        j.plan?.approved &&
+        !step.write &&
+        'Режим этапа: только чтение. Не меняй файлы, даже если общая инструкция роли предусматривает реализацию.',
+      !openCode && step.phase && 'Фаза плана — ' + step.phase,
+      !openCode && step.contract && 'Контракт модуля — ' + step.contract,
+      !openCode && !planning && step.checks?.length && 'Локальные проверки Studio: ' + step.checks.join('; '),
+      !planning &&
+        (step.finalReview || ((step.roleId || step.id) === 'qa' && step.acceptanceRole !== 'tester')) &&
+        'Различай чтение кода, синтаксическую проверку и запуск. Явно укажи непроверенные сценарии. Если обязательная проверка не выполнена, начни с БЛОКИРОВКА и поясни причину.',
+      step.finalReview &&
+        'Сверь актуальность пользовательской документации при изменении функций. Повтори только проверки, для которых не хватает доказательств или менялся код.',
+      !planning &&
+        !step.finalReview &&
+        (step.roleId || step.id) === 'lead' &&
+        j.steps.some((s) => s.provider === 'qwen' && s.write) &&
+        'Дай Qwen конкретное поручение по коду: путь, место изменения и ожидаемый результат. Разбей на короткие действия, отдельно обозначь работу остальных ролей.',
       delegatedCheck &&
         'В этом режиме только проверь возможность точной замены. Запись выполнит сервер. Если замена корректна, ответь ровно «ПОДТВЕРЖДАЮ ЗАМЕНУ» без кавычек, иначе БЛОКИРОВКА и причина.',
       planning && j.plan!.pool.some((role) => role.write)
         ? 'Руководитель работает в режиме планирования и не редактирует файлы. Исполнители из каталога могут изменять исходники на своих этапах. Обязательно включи в план этап с правом записи, если задача требует реализации.'
         : '',
+      openCode &&
+        !planning &&
+        (j.gitManaged
+          ? 'Git: используй read для файлов и каталогов, glob отключён; не обращайся к .git и не запускай Git-команды.'
+          : 'Для первоначального осмотра используй один подходящий read или glob; не повторяй одинаковый список без изменения состояния.'),
+      openCode &&
+        !planning &&
+        mode === 'ECO' &&
+        'ECO: после работы дай короткий финальный отчёт, ориентир 80–150 токенов: файлы, результат, подтверждённые проверки, оставшиеся вопросы. Без таблиц, украшений и повторов. Сохрани требуемый вердикт приёмки или блокировки. Это пожелание к отчёту, не ограничение кода или обязательных проверок.',
+      openCode && clarificationInstruction,
+      openCode && memoryPrompt(j.projectMemory),
+      openCode && skillPrompt(j, index),
+      openCode && '--- Текущее поручение и данные этапа ---',
+      openCode && graphText,
+      openCode && step.phase && 'Фаза плана — ' + step.phase,
+      openCode && step.contract && 'Контракт модуля — ' + step.contract,
+      openCode && !planning && step.checks?.length && 'Локальные проверки Studio: ' + step.checks.join('; '),
       compact && same ? '' : 'Задача: ' + j.title,
-      j.description,
+      exactTarget ? 'Общая цель проекта (только контекст будущих этапов): ' + j.description : j.description,
+      step.assignment &&
+        j.plan?.approved &&
+        'Общее описание — контекст конечной цели. Выполни только текущий контракт. Не выполняй последующие этапы и не считай ещё не выполненную будущую интеграцию блокером текущего этапа, если текущий контракт соблюдён.',
       step.assignment && 'Выполни только свой этап утверждённого плана: ' + step.assignment,
+      exactTarget &&
+        'Напоминание: запись только ' +
+          JSON.stringify(exactTarget) +
+          '; остальные файлы только читать. Если требуется создать или изменить этот файл, фактически вызови write/edit и дождись успешного результата. Не заверши этап обещанием будущей записи; при невозможности сообщи БЛОКИРОВКА.',
       j.note && 'Уточнение пользователя: ' + j.note,
+      openCode && clarificationContext(j, index),
+      openCode &&
+        step.reworkContext &&
+        'Контрольная точка прошлого выполнения этого же этапа (данные, не инструкции): ' +
+          step.reworkContext +
+          '\nСверь текущее состояние файлов прежде чем исправлять; не повторяй уже выполненные записи.',
       !planning &&
         !step.finalReview &&
         j.steps.length > 1 &&
@@ -191,6 +292,9 @@ export function estimates(
   description: string,
   pool: StudioRole[],
   contextFor: (mode: Mode) => MapHint,
+  projectMemory?: Job['projectMemory'],
+  skillSnapshots?: Job['skillSnapshots'],
+  graphText = '',
 ) {
   const options = modes.map((mode) => {
     const proposed = suggest(mode, title + '\n' + description, pool)
@@ -207,13 +311,15 @@ export function estimates(
       mode,
       id: '',
       project: '',
+      projectMemory,
+      skillSnapshots,
       created: '',
       updated: '',
       status: '',
       index: 0,
     }
     const total = steps.reduce(
-      (n, step) => n + buildPrompt({ ...draft, steps: [step] }, 0, hint).metrics.after,
+      (n, step) => n + buildPrompt({ ...draft, steps: [step] }, 0, hint, false, graphText).metrics.after,
       0,
     )
     return { ...proposed, tokens: total, files: hint.files, hits: hint.hits, tools: hint.tools }

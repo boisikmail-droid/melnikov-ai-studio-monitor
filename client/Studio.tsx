@@ -1,141 +1,157 @@
 import { WorkNow } from './WorkNow'
+import { executableJob, legacyJobReason } from './executionModels'
+import { branchState, gitOf, managed, projectActive, unmergedJob } from './gitStatus'
+import { waitingForAnswer, projectWaiting } from './questionUi'
+import { graphBusyReason } from './graphifyUi'
 import JobDetails from './JobDetails'
-import { maxBudget, validBudget, badge, providerDisclosure } from './studioFormat'
-import { workers, channel } from '../workers'
-import { EditTeam } from './People'
-import React, { useState, useRef } from 'react'
-import {
-  ArrowRight,
-  Bot,
-  Check,
-  ChevronUp,
-  ClipboardList,
-  Clock3,
-  FolderOpen,
-  Gauge,
-  LayoutDashboard,
-  LockKeyhole,
-  Pause,
-  Play,
-  Plus,
-  RotateCcw,
-  Save,
-  UsersRound,
-} from 'lucide-react'
+import { acceptanceLabel } from './acceptanceUi'
+import { canDiscardTask } from './discardTaskUi'
+import { badge, providerDisclosure } from './studioFormat'
+import { channel, reworkStart } from '../workers'
+import { useState, useRef } from 'react'
+import { ClipboardList, Clock3, Gauge, LayoutDashboard, LockKeyhole, Plus, UsersRound } from 'lucide-react'
 import type { Job, Row, StudioRole } from '../shared'
 import type { Props } from './contract'
 import './studio.css'
 import Center from './Center'
 import Overview from './Overview'
-import Economy, { modes, Suggestions, type Mode, type Estimate } from './Economy'
+import Economy from './Economy'
+import { useJobDraft } from './useJobDraft'
+import { JobComposer } from './JobComposer'
+import { RoleTemplates } from './RoleTemplates'
 
-const modelPattern = /^[a-zA-Z0-9._:-]{1,120}$/
-const taskProvider = (workers: StudioRole[]) =>
-  (['codex', 'kimi-code', 'kimi', 'qwen'] as const).find((provider) =>
-    workers.some((worker) => worker.provider === provider),
-  ) ?? 'qwen'
 export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) => void }) {
   const studio = p.state.studio
   const [tab, setTab] = useState(p.compose ? 'Новая задача' : p.search ? 'Задачи' : 'Обзор'),
     [chosen, choose] = useState(p.search)
-  const [project, setProject] = useState(
-    p.project || p.projects.find((x) => !x.paused && !x.archived && !x.error)?.id || '',
-  )
-  const [team, setTeam] = useState<string[] | null>(null)
-  const [plannerId, setPlannerId] = useState('')
+  const draft = useJobDraft(p)
   const [busy, wait] = useState(false),
     [message, show] = useState(''),
     [note, N] = useState('')
   const pending = useRef(false)
-  const [role, R] = useState<StudioRole>()
-  const [title, T] = useState(''),
-    [description, D] = useState('')
-  const [finalReview, setFinalReview] = useState(false)
-  const [mode, setMode] = useState<Mode>('ECO')
-  const [localName, setLocalName] = useState('')
-  const [starting, setStarting] = useState(false)
-  const [localError, setLocalError] = useState(false)
-  const [budget, setBudget] = useState('0')
-
+  const [role, setRole] = useState<StudioRole>()
   const [extension, extend] = useState({ id: '', value: '' })
-  const [recommendation, recommend] = useState<{ key: string; estimate: Estimate }>()
   if (!studio) return <div className="panel">Обновите сервер через stop.bat и start.bat.</div>
-  const { roles, teams, control } = studio
+  const { roles, control } = studio
   const jobs = studio.jobs.filter((j) => !p.project || j.project === p.project)
   const job = jobs.find((j) => j.id === chosen) || jobs[0]
-  const members = teams[project] || []
-  const roster = workers([], studio.agents)
-    .filter((r) => members.includes(r.id))
-    .sort((a, b) => Number(b.roleId === 'lead') - Number(a.roleId === 'lead'))
-  const localIds = roster.filter((r) => r.provider === 'qwen' && r.roleId !== 'lead').map((r) => r.id)
-  const leads = roster.filter((r) => r.roleId === 'lead')
-  const available = roster.filter((r) => r.roleId !== 'lead').map((r) => r.id)
-  const ids = [...new Set(team ?? leads.slice(0, 1).map((r) => r.id))].filter((id) =>
-    roster.some((r) => r.id === id),
-  )
-  const chosenWorkers = ids.map((id) => roster.find((r) => r.id === id)!).filter(Boolean)
-  const leader = leads.find((r) => r.id === plannerId) || leads[0]
-  const pickedExecutors = chosenWorkers.filter((r) => r.roleId !== 'lead')
-  const planWorkers = pickedExecutors.length ? pickedExecutors : roster.filter((r) => r.roleId !== 'lead')
-  const provider = taskProvider(chosenWorkers)
-  const hasQwen = chosenWorkers.some((r) => r.provider === 'qwen')
-  const hasKimi = chosenWorkers.some((r) => r.provider === 'kimi')
-  const hasKimiCode = chosenWorkers.some((r) => r.provider === 'kimi-code')
-  const selected = p.projects.find((x) => x.id === project)
   const name = (id: string) => p.projects.find((x) => id === x.id)?.name
-  const writable = chosenWorkers.filter((r) => r.write).length
-  const estimateKey = JSON.stringify([project, title, description, ids, roles])
-  const settings = {
-    mode,
-    provider,
-    budget: Number(budget),
-    parallelism: 1,
-    finalReview,
-  }
-  const needsReviewParticipants = finalReview && ids.length < 2
-  const limitsOK = validBudget(budget)
-  function selectMode(value: Mode) {
-    setMode(value)
-  }
   function budgetUpdate(j: Job) {
     return j.status === 'Лимит токенов' && extension.id === j.id ? { budget: Number(extension.value) } : {}
   }
-  async function submit(data: unknown, success?: (r: any) => void) {
+  async function postStudio<T = unknown>(data: unknown): Promise<T> {
     if (pending.current) {
       show('Дождитесь завершения предыдущего действия')
-      return
+      throw Error('Дождитесь завершения предыдущего действия.')
     }
     pending.current = true
     wait(true)
     show('')
     try {
-      const result = await p.post('/api/studio', data)
-      success?.(result)
-    } catch {
-      // p.post показывает исходную ошибку в общем alert приложения.
+      return (await p.post('/api/studio', data)) as T
     } finally {
       pending.current = false
       wait(false)
+    }
+  }
+  async function submit<T>(data: unknown, success?: (r: T) => void) {
+    try {
+      const result = await postStudio<T>(data)
+      success?.(result)
+    } catch {
+      /* p.post показывает исходную ошибку. */
     }
   }
   function page(s: string) {
     setTab(s)
     show('')
   }
+  function openJob(id: string) {
+    choose(id)
+    N('')
+    page('Задачи')
+  }
   function run(j: Job) {
+    if (j.acceptance && (j.acceptance.status === 'passed' || j.acceptance.stopReason)) {
+      show(
+        'Защищённый цикл завершён. Для новых требований создайте отдельную задачу после завершения Git-ветки.',
+      )
+      return
+    }
+    if (waitingForAnswer(j)) {
+      show('Сначала ответьте на вопрос исполнителя или отмените ожидание.')
+      return
+    }
+    const binding = gitOf(j)
+    if (binding?.discardPending) {
+      show('Незавершённое удаление: завершите операцию «Удалить задачу без слияния».')
+      return
+    }
+    if (managed(p.projects.find((x) => x.id === j.project)) && !j.gitManaged) {
+      show('Старая карточка не переведена на Git автоматически. Создайте новую задачу.')
+      return
+    }
+    const activeOther = projectActive(p.state.studio?.jobs || [], j.project, j.id)
+    const pendingOther = unmergedJob(p.state.studio?.jobs || [], j.project, j.id)
+    const waitingOther = projectWaiting(p.state.studio?.jobs || [], j.project, j.id)
+    const graphBusy = graphBusyReason(p.projects.find((x) => x.id === j.project))
+    if (binding?.merged || activeOther || pendingOther || waitingOther || graphBusy) {
+      show(
+        binding?.merged
+          ? 'Ветка уже слита; создайте новую задачу.'
+          : activeOther
+            ? 'В проекте уже работает ' + activeOther.id
+            : waitingOther
+              ? 'Сначала ответьте на вопрос задачи ' + waitingOther.id
+              : graphBusy ||
+                'Сначала завершите ветку ' +
+                  pendingOther?.id +
+                  (pendingOther && canDiscardTask(pendingOther)
+                    ? ' или удалите её карточку без слияния.'
+                    : '.'),
+      )
+      return
+    }
+    if (!executableJob(j)) {
+      show(legacyJobReason)
+      return
+    }
     const scope = p.projects.find((x) => x.id === j.project)?.path
-    const writes = j.steps.filter((s) => s.write).map((s) => s.name)
-    const ask = 'Запустить?\n' + providerDisclosure([j]) + '\n\n'
+    const steps = ['Заблокировано', 'На проверке'].includes(j.status)
+      ? j.steps.slice(reworkStart(j))
+      : j.status === 'На утверждении'
+        ? j.steps.slice(1)
+        : j.plan?.approved
+          ? j.steps.slice(1).filter((s) => s.status !== 'Завершён')
+          : j.steps.slice(j.index)
+    const writes = steps.filter((s) => s.write).map((s) => s.name)
+    const ask =
+      'Запустить?\n' +
+      providerDisclosure([{ ...j, steps }]) +
+      '\n' +
+      (binding
+        ? 'Ветка задачи: ' + binding.taskBranch + ' → ' + binding.baseBranch
+        : j.gitManaged
+          ? 'Для новой Git-задачи отдельная ветка создаётся перед выполнением.'
+          : 'Историческая карточка без отдельной Git-ветки.') +
+      '\n\n'
     if (
       !confirm(
         ask +
-          j.steps.map((s) => s.name).join(' → ') +
+          steps.map((s) => (s.finalReview ? 'Финальная приёмка · ' : '') + s.name).join(' → ') +
           '\n' +
           j.title +
           '\n' +
           scope +
           '\n' +
           (writes.length ? 'Могут менять файлы — ' + writes.join(', ') : 'Только чтение') +
+          (j.acceptance
+            ? '\nЗащищённый цикл HTML/JS: тестировщик ' +
+              (j.acceptance.tester.person || j.acceptance.tester.name) +
+              ', фиксированный набор тестов, до ' +
+              j.acceptance.maxAttempts +
+              ' проверок. Обращения к модели могут расходовать лимит.'
+            : '') +
           '\n\nРабота ведётся прямо в этой папке. Остановка не отменяет внесённые изменения.',
       )
     )
@@ -183,7 +199,9 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
       </div>
       {!control && (
         <div className="panel">
-          <LockKeyhole /> Режим наблюдения. Для управления откройте студию через start.bat в папке приложения.
+          <LockKeyhole /> Режим наблюдения. Запустите start.bat в папке приложения и работайте в новой
+          вкладке. Если монитор уже работает, перезапуск не нужен. Черновик в старой вкладке можно
+          скопировать.
         </div>
       )}
       {message && (
@@ -191,40 +209,21 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
           {message}
         </div>
       )}
-      {tab === 'Обзор' && (
-        <>
-          <WorkNow
-            p={p}
-            open={(j) => {
-              choose(j.id)
-              N('')
-              page('Задачи')
-            }}
-          />
-          <Overview {...p} onEvent={p.onEvent} />
-        </>
-      )}
-      {tab === 'Центр' && (
-        <WorkNow
-          p={p}
-          open={(j) => {
-            choose(j.id)
-            N('')
-            page('Задачи')
-          }}
+      {(tab === 'Обзор' || tab === 'Центр') && <WorkNow p={p} open={(j) => openJob(j.id)} />}
+      {tab === 'Обзор' && <Overview {...p} onEvent={p.onEvent} />}
+      {tab === 'Экономия' && (
+        <Economy
+          events={p.events.filter((e) => !p.project || e.project === p.project)}
+          jobs={jobs}
+          quota={p.state.kimiQuota}
         />
       )}
-      {tab === 'Экономия' && <Economy events={p.events} jobs={jobs} quota={p.state.kimiQuota} />}
       {tab === 'Центр' && (
         <Center
           p={p}
           jobs={jobs}
           busy={busy}
-          open={(id) => {
-            choose(id)
-            N('')
-            page('Задачи')
-          }}
+          open={openJob}
           launch={(ids) =>
             void submit({ action: 'parallel', ids, confirm: true }, () =>
               show('Запущено задач — ' + ids.length),
@@ -250,14 +249,30 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
                   </small>
                   <strong>{j.title}</strong>
                   <small>{channel(j)}</small>
+                  <small>{branchState(j)}</small>
+                  {j.acceptance && (
+                    <small>
+                      HTML/JS · {acceptanceLabel(j)} · {j.acceptance.attempts}/{j.acceptance.maxAttempts}
+                    </small>
+                  )}
+                  {waitingForAnswer(j) && (
+                    <small className="questionPreview warning">
+                      {j.question?.text || 'Требуется ответ пользователя'}
+                    </small>
+                  )}
                   <small style={{ color: badge(j.status) }}>
-                    {j.status} · {j.steps[j.index].name}
+                    {j.status} · {j.steps[j.index]?.name || '—'}
                   </small>
                 </button>
               ))}
             </div>
             <JobDetails
+              key={job.id}
               j={job}
+              openJob={(id) => {
+                choose(id)
+                N('')
+              }}
               p={p}
               control={control}
               busy={busy}
@@ -269,6 +284,24 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
               run={run}
               budgetUpdate={budgetUpdate}
               submit={submit}
+              submitQuestion={postStudio}
+              discarded={(removed, result) => {
+                choose('')
+                N('')
+                draft.setProject(removed.project)
+                setTab('Новая задача')
+                show(
+                  'Задача ' +
+                    removed.id +
+                    ' удалена. Рабочая папка вернулась в ' +
+                    result.baseBranch +
+                    '. Локальная ветка задачи сохранена: ' +
+                    result.recoveryBranch +
+                    ' · ' +
+                    result.recoveryCommit.slice(0, 12) +
+                    '. Слияния и push не было.',
+                )
+              }}
             />
           </div>
         ) : (
@@ -283,487 +316,28 @@ export default function Studio(p: Props & { compose: boolean; onEvent: (e: Row) 
           </section>
         ))}
       {tab === 'Новая задача' && (
-        <div className="studioLayout composer">
-          <section className="panel stack">
-            <h2>Что нужно сделать?</h2>
-            <label>
-              Проект
-              <select
-                value={project}
-                onChange={(e) => {
-                  setProject(e.target.value)
-                  setTeam(null)
-                  setPlannerId('')
-                }}
-              >
-                <option value="">Выберите проект</option>
-                {p.projects.map((x) => (
-                  <option key={x.id} value={x.id} disabled={x.paused || x.archived || !!x.error}>
-                    {x.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {selected && (
-              <small className="muted">
-                <FolderOpen /> {selected.path}
-              </small>
-            )}
-            <label>
-              Название
-              <input
-                value={title}
-                onChange={(e) => T(e.target.value)}
-                placeholder="Например, добавить поиск по товарам"
-                maxLength={120}
-              />
-            </label>
-            <label>
-              Задание и критерии приёмки
-              <textarea
-                rows={7}
-                maxLength={6000}
-                value={description}
-                onChange={(e) => D(e.target.value)}
-                placeholder="Что должно измениться и как проверить результат?"
-              />
-            </label>
-            <div className="stage">
-              <h3>Исполнители · {ids.length}</h3>
-              {chosenWorkers.length ? (
-                <div>{chosenWorkers.map((r) => r.name).join(', ')}</div>
-              ) : (
-                <small>Выберите участников в команде проекта.</small>
-              )}
-              <div className="stack">
-                <div className="row wrap">
-                  <button
-                    type="button"
-                    disabled={!control || busy}
-                    onClick={async () => {
-                      setStarting(true)
-                      setLocalError(false)
-                      setLocalName('Запускаю Ollama и загружаю Qwen в память…')
-                      wait(true)
-                      try {
-                        const r = await p.post('/api/studio', { action: 'startLocal' })
-                        setLocalName('Ollama в сети · Qwen ответила · ' + r.name)
-                      } catch (e) {
-                        setLocalError(true)
-                        setLocalName(e instanceof Error ? e.message : 'Не удалось запустить Qwen')
-                      } finally {
-                        setStarting(false)
-                        wait(false)
-                      }
-                    }}
-                  >
-                    {starting ? 'Загрузка Qwen…' : 'Запустить Ollama и Qwen'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!control || busy}
-                    onClick={() => {
-                      setLocalName('')
-                      setLocalError(false)
-                      void submit({ action: 'checkLocal' }, (r) => setLocalName('Доступна · ' + r.name))
-                    }}
-                  >
-                    Проверить Ollama
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!control || busy}
-                    onClick={() => {
-                      setLocalName('')
-                      setLocalError(false)
-                      void submit({ action: 'checkKimi' }, (r) => setLocalName('Kimi ответила · ' + r.name))
-                    }}
-                  >
-                    Проверить Kimi
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!control || busy}
-                    onClick={() => {
-                      setLocalName('')
-                      setLocalError(false)
-                      void submit({ action: 'checkKimiCode' }, (r) =>
-                        setLocalName('Kimi Code готов · ' + r.name),
-                      )
-                    }}
-                  >
-                    Проверить Kimi Code
-                  </button>
-                </div>
-                {localName && (
-                  <small role="status" className={localError ? 'danger' : 'muted'}>
-                    {localName}
-                  </small>
-                )}
-                <small className="muted">
-                  Запуск загружает локальную модель и проверяет ответ. Задача останется в форме.
-                </small>
-                {hasQwen && <small>Qwen читает и правит текст. Запуск команд недоступен.</small>}
-                {hasKimiCode && (
-                  <small>
-                    Kimi Code работает через CLI и API Kimi: исполнители могут править файлы и запускать
-                    команды.
-                  </small>
-                )}
-                {hasKimi && (
-                  <small>
-                    Kimi работает через API Moonshot. Ключ хранится в настройках, данные задания передаются в
-                    API.
-                  </small>
-                )}
-              </div>
-              {provider === 'codex' && (
-                <small>
-                  GPT использует лимит Codex. Ему передаются задание и связанные отчёты. Чтобы остаться
-                  локально, снимите отметки GPT.
-                </small>
-              )}
-              <small className="muted">Карточка и отчёты сохраняются локально. Не вводите секреты.</small>
-            </div>
-            <div className="stage">
-              <h3>Режим работы</h3>
-              <div className="economySwitch" role="group" aria-label="Режим работы">
-                {modes.map((m) => (
-                  <button key={m} aria-pressed={mode === m} onClick={() => selectMode(m)}>
-                    {m}
-                  </button>
-                ))}
-              </div>
-              <small className="muted">
-                {mode === 'ECO'
-                  ? 'Для небольших правок и коротких поручений.'
-                  : mode === 'MAX'
-                    ? 'Для сложных задач и дополнительных проверок.'
-                    : 'Для обычной разработки.'}{' '}
-                Состав команды сохраняется до применения рекомендаций.
-              </small>
-            </div>
-            <div className="economyFields">
-              <label>
-                Бюджет задачи в токенах
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  max={maxBudget}
-                  value={budget}
-                  onChange={(e) => setBudget(e.target.value)}
-                  aria-invalid={!validBudget(budget)}
-                />
-              </label>
-            </div>
-            <small className={limitsOK ? 'muted' : 'danger'}>
-              {limitsOK
-                ? '0 снимает ограничение. Студия остановит задачу, когда получит данные о достижении бюджета. Из-за задержки возможен перерасход.'
-                : 'Введите целый бюджет от 0 до 1 000 000 000.'}
-            </small>
-            {(chosenWorkers.some((r) => r.provider === 'kimi-code') ||
-              planWorkers.some((r) => r.provider === 'kimi-code') ||
-              leader?.provider === 'kimi-code') && (
-              <small className="muted">
-                Kimi Code CLI не сообщает токены: его расход не входит в бюджет задачи.
-              </small>
-            )}
-            <button
-              disabled={!control || busy || !selected || !ids.length || !description.trim()}
-              onClick={() =>
-                void submit(
-                  { action: 'estimate', project, title, description, roles: ids },
-                  (estimate: Estimate) => recommend({ key: estimateKey, estimate }),
-                )
-              }
-            >
-              <UsersRound />
-              Подобрать команду
-            </button>
-            {recommendation?.key === estimateKey && (
-              <Suggestions
-                estimate={recommendation.estimate}
-                roles={roster}
-                busy={busy || !control}
-                apply={(m, list) => {
-                  selectMode(m)
-                  setTeam(list)
-                  show('Команда обновлена · ' + m)
-                }}
-              />
-            )}
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={finalReview}
-                onChange={(e) => setFinalReview(e.target.checked)}
-                aria-describedby={needsReviewParticipants ? 'final-review-participants' : undefined}
-              />
-              Финальная приёмка первым агентом
-            </label>
-            {needsReviewParticipants && (
-              <small id="final-review-participants" className="muted">
-                Для ручной задачи с финальной приёмкой выберите минимум двух участников.
-              </small>
-            )}
-            <button
-              className="primary"
-              disabled={
-                !control ||
-                busy ||
-                !limitsOK ||
-                !selected ||
-                !ids.length ||
-                needsReviewParticipants ||
-                !title.trim() ||
-                !description.trim()
-              }
-              onClick={() =>
-                submit({ action: 'create', project, title, description, roles: ids, ...settings }, (r) => {
-                  choose(r.id)
-                  page('Задачи')
-                  N('')
-                  T('')
-                  D('')
-                  setFinalReview(false)
-                })
-              }
-            >
-              <Plus />
-              Создать задачу
-            </button>
-            {leads.length > 1 && (
-              <label>
-                Руководитель для составления плана
-                <select value={leader?.id || ''} onChange={(e) => setPlannerId(e.target.value)}>
-                  {leads.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <button
-              disabled={
-                !control ||
-                busy ||
-                !limitsOK ||
-                !selected ||
-                !leader ||
-                !planWorkers.length ||
-                !description.trim()
-              }
-              onClick={() => {
-                if (
-                  !confirm(
-                    leader?.provider === 'qwen'
-                      ? 'Составить план локально в Qwen? До утверждения доступно только чтение папки ' +
-                          selected?.path
-                      : leader?.provider === 'kimi-code'
-                        ? 'Составить план через Kimi Code CLI? До утверждения доступно только чтение папки ' +
-                          selected?.path +
-                          '. Исполнители получат руки: файлы, команды и тесты.'
-                        : leader?.provider === 'kimi'
-                          ? 'Составить план через Kimi API? До утверждения доступно только чтение папки ' +
-                            selected?.path +
-                            '. Задание и контекст передаются в API Moonshot.'
-                          : 'Передать описание и контекст в Codex для анализа? Руководитель только читает папку ' +
-                            selected?.path +
-                            '. Будет использован лимит аккаунта. Исполнители начнут работу после утверждения.',
-                  )
-                )
-                  return
-                void submit(
-                  {
-                    action: 'plan',
-                    ...settings,
-                    confirm: true,
-                    project,
-                    title: title.trim() || description.trim().replace(/\s+/g, ' ').slice(0, 90),
-                    description,
-                    roles: planWorkers.map((r) => r.id),
-                    provider: taskProvider(planWorkers),
-                    planner: leader?.id,
-                  },
-                  (r) => {
-                    choose(r.id)
-                    page('Задачи')
-                    N('')
-                    T('')
-                    D('')
-                    setFinalReview(false)
-                  },
-                )
-              }}
-            >
-              <Bot />
-              Поручить план руководителю
-            </button>
-            <small>
-              {leader
-                ? 'План составит ' +
-                  leader.person +
-                  '. ' +
-                  (pickedExecutors.length
-                    ? 'Кандидаты на выполнение — отмеченные исполнители.'
-                    : 'Руководитель сможет выбрать исполнителей из всей команды проекта.')
-                : 'Чтобы поручить план, добавьте руководителя в команду проекта.'}
-            </small>
-            {finalReview && leader && <small>Финальную приёмку плана проведёт {leader.person}.</small>}
-          </section>
-          <section className="panel stack">
-            <h2>
-              На задачу · {ids.length} из {roster.length}
-            </h2>
-            <small>С правом записи · {writable}</small>
-            {!!ids.length && <div className="brief">{chosenWorkers.map((r) => r.person).join(' → ')}</div>}
-            {!ids.length && <small>Выберите хотя бы одного исполнителя.</small>}
-            {!!localIds.length && localIds.length < available.length && (
-              <div className="row wrap">
-                <button type="button" onClick={() => setTeam(localIds)}>
-                  Только Qwen
-                </button>
-                <button type="button" onClick={() => setTeam(available)}>
-                  Вся команда
-                </button>
-              </div>
-            )}
-            {[...ids, ...roster.map((r) => r.id).filter((k) => !ids.includes(k))].map((id) => {
-              const r = roster.find((r) => r.id === id)!,
-                i = ids.indexOf(id)
-              return (
-                <div key={id} className="row spread stage">
-                  <label className="row">
-                    <input
-                      type="checkbox"
-                      checked={i >= 0}
-                      disabled={i < 0 && ids.length >= 8}
-                      onChange={() => setTeam(i >= 0 ? ids.filter((x) => x !== id) : [...ids, id])}
-                    />
-                    <span>
-                      {i >= 0 ? i + 1 + '. ' : ''}
-                      {r.name}
-                      <br />
-                      <small className="muted">
-                        {r.write ? 'Изменение файлов' : 'Только чтение'}
-                        {r.provider !== 'qwen' && r.preferredModel ? ' · ' + r.preferredModel : ''}
-                      </small>
-                    </span>
-                  </label>
-                  {i > 0 && (
-                    <button
-                      title="Переместить выше"
-                      onClick={() => {
-                        const l = ids.slice()
-                        l.splice(i, 1)
-                        l.splice(i - 1, 0, id)
-                        setTeam(l)
-                      }}
-                    >
-                      <ChevronUp />
-                    </button>
-                  )}
-                </div>
-              )
-            })}
-            {project && (
-              <EditTeam
-                key={project}
-                studio={studio}
-                project={project}
-                post={p.post}
-                onSave={() => setTeam(null)}
-              />
-            )}
-          </section>
-        </div>
+        <JobComposer
+          p={p}
+          studio={studio}
+          draft={draft}
+          busy={busy}
+          wait={wait}
+          submit={submit}
+          show={show}
+          openJob={openJob}
+        />
       )}
       {tab === 'Шаблоны ролей' && (
-        <div className="studioLayout">
-          <div className="stack jobList">
-            {roles.map((r) => (
-              <button key={r.id} className={r.id === role?.id ? 'selected' : ''} onClick={() => R(r)}>
-                <strong>{r.name}</strong>
-                <small>{r.write ? 'Изменение файлов' : 'Только чтение'}</small>
-              </button>
-            ))}
-            <button onClick={() => R({ id: '', name: '', instruction: '', write: false })}>
-              <Plus />
-              Добавить роль
-            </button>
-          </div>
-          {role ? (
-            <section className="panel stack">
-              <h2>{role.id ? 'Настроить роль' : 'Новая роль'}</h2>
-              <label>
-                Название роли
-                <input
-                  value={role.name}
-                  maxLength={48}
-                  onChange={(e) => R({ ...role, name: e.target.value })}
-                />
-              </label>
-              <label>
-                Инструкции
-                <textarea
-                  rows={8}
-                  value={role.instruction}
-                  maxLength={2400}
-                  onChange={(e) => R({ ...role, instruction: e.target.value })}
-                />
-              </label>
-              <label>
-                Модель роли
-                <input
-                  type="text"
-                  maxLength={120}
-                  placeholder="По умолчанию в Codex"
-                  value={role.preferredModel || ''}
-                  onChange={(e) => R({ ...role, preferredModel: e.target.value.trim() })}
-                />
-              </label>
-              {role.preferredModel && !modelPattern.test(role.preferredModel) ? (
-                <small className="danger">Допустимы латинские буквы, цифры и знаки . _ : -</small>
-              ) : (
-                <small className="muted">
-                  Необязательный идентификатор модели. Студия проверит доступ при запуске роли.
-                </small>
-              )}
-              <label className="row">
-                <input
-                  type="checkbox"
-                  checked={role.write}
-                  onChange={(e) => R({ ...role, write: e.target.checked })}
-                />
-                Разрешить изменения в папке проекта
-              </label>
-              <small>Изменения применяются к новым задачам. Состав уже созданных задач зафиксирован.</small>
-              <button
-                className="primary"
-                disabled={
-                  busy ||
-                  !control ||
-                  !role.name.trim() ||
-                  !role.instruction.trim() ||
-                  (!!role.preferredModel && !modelPattern.test(role.preferredModel))
-                }
-                onClick={() =>
-                  submit({ action: 'role', ...role }, (r) => {
-                    R({ ...role, id: r.id })
-                    show('Роль сохранена')
-                  })
-                }
-              >
-                <Save />
-                Сохранить роль
-              </button>
-            </section>
-          ) : (
-            <div className="panel empty">Выберите роль для настройки или создайте новую.</div>
-          )}
-        </div>
+        <RoleTemplates
+          roles={roles}
+          skills={studio.skills || []}
+          role={role}
+          setRole={setRole}
+          control={control}
+          busy={busy}
+          submit={submit}
+          show={show}
+        />
       )}
     </div>
   )

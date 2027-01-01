@@ -573,6 +573,13 @@ test('Руководитель ждёт утверждения актуальн�
   assert.equal(final.status, 'На проверке')
   assert.match(final.plan!.report!, /Итог 6/)
   assert.equal(new Set(events.filter((e) => e.type === 'finish').map((e) => e.session)).size, 6)
+  assert.deepEqual(
+    events
+      .filter((e) => e.type === 'finish')
+      .map((e) => e.stageIndex)
+      .sort(),
+    [0, 0, 1, 2, 3, 4],
+  )
   resumed.command({ action: 'accept', id })
   assert.equal(final.status, 'Готово')
 })
@@ -1046,4 +1053,37 @@ test('Финальная приёмка плана ждёт утверждени
   assert.equal(runs, 4)
   assert.equal(current().status, 'Заблокировано')
   assert.match(current().error || '', /не подтвердил критерии/)
+})
+
+test('Утверждённый этап readOnly ограничивает разработчика без изменения роли', async (t) => {
+  const calls: boolean[] = []
+  const { studio, data } = fixture(t, async (opt) => {
+    calls.push(opt.write)
+    if (opt.prompt.includes('Верни только JSON'))
+      return JSON.stringify({
+        summary: 'Проверить',
+        steps: [
+          { role: 'dev', task: 'Сверить результат', readOnly: true, after: [] },
+          { role: 'dev', task: 'Проверь результат в режиме чтения. Отчёт.', after: [1] },
+        ],
+      })
+    assert.match(opt.prompt, /Режим этапа: только чтение/)
+    assert.match(opt.prompt, /только текущий контракт/)
+    return 'Проверено'
+  })
+  const { id } = studio.command({ ...data, action: 'plan', confirm: true }) as { id: string }
+  await setImmediate()
+  const current = () => studio.snapshot().jobs.find((j) => j.id === id)!
+  assert.equal(current().status, 'На утверждении')
+  assert.deepEqual(
+    current()
+      .steps.slice(1)
+      .map((s) => s.write),
+    [false, false],
+  )
+  assert.equal(current().plan!.pool.find((r) => r.id === 'dev')!.write, true)
+  studio.command({ action: 'approve', id, revision: current().plan!.revision, confirm: true })
+  await setImmediate()
+  assert.equal(current().status, 'На проверке')
+  assert.deepEqual(calls, [false, false, false])
 })

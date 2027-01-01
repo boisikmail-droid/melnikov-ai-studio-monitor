@@ -1,3 +1,4 @@
+import { isKimiEvent } from './executionModels'
 import React, { useMemo, useState } from 'react'
 import {
   Bot,
@@ -221,7 +222,7 @@ function Host({ state, go }: Pick<Props, 'state' | 'go'>) {
     stops = 0
   for (const e of state.events) {
     if (Date.parse(e.time) < since) continue
-    if (e.source !== 'Студия · Kimi' && e.source !== 'Студия · Kimi Code') continue
+    if (!isKimiEvent(e)) continue
     if (e.type === 'usage' && e.usage) {
       requests++
       const hour = e.time.slice(0, 13)
@@ -302,7 +303,7 @@ function Host({ state, go }: Pick<Props, 'state' | 'go'>) {
       )}
       <div
         className="row spread muted"
-        title="API Moonshot не сообщает остаток квоты подписки. Показана наблюдаемая активность Kimi за сегодня; подробности — в экономии студии."
+        title="Остаток квоты не выводится из числа токенов. Показана наблюдаемая активность Kimi за сегодня; подробности — в экономии студии."
       >
         <span className="row">
           <Sparkles />
@@ -374,13 +375,15 @@ export default function Overview(p: Props & { onEvent: (e: Row) => void }) {
   const period = events.filter((e) => Date.parse(e.time) >= Date.now() - minutes * 60000)
   const tasks = projects.flatMap((p) => p.tasks)
   const ongoing = tasks.filter((t) =>
-    ['В работе', 'На проверке', 'Заблокировано', 'Ожидает решения'].includes(t.status),
+    ['В работе', 'На проверке', 'Заблокировано', 'Ожидает решения', 'Ожидает ответа'].includes(t.status),
   )
   const count = (status: string) => tasks.filter((t) => t.status === status).length
   const issues = period.filter((e) => e.type === 'error' || e.type === 'decision')
   const attention = projects.filter(
     (p) =>
-      p.error || p.tasks.some((t) => t.status === 'Заблокировано') || issues.some((e) => e.project === p.id),
+      p.error ||
+      p.tasks.some((t) => ['Заблокировано', 'Ожидает ответа'].includes(t.status)) ||
+      issues.some((e) => e.project === p.id),
   )
   const ordered = [...projects].sort(
     (a, b) => Number(b.favorite) - Number(a.favorite) || Number(enabled(b)) - Number(enabled(a)),
@@ -413,7 +416,14 @@ export default function Overview(p: Props & { onEvent: (e: Row) => void }) {
           title="Задачи в работе"
           value={number(count('В работе'))}
           color="var(--purple)"
-          detail={'Готово · ' + count('Готово') + '   /   Блокировки · ' + count('Заблокировано')}
+          detail={
+            'Готово · ' +
+            count('Готово') +
+            ' / Блокировки · ' +
+            count('Заблокировано') +
+            ' / Ответ · ' +
+            count('Ожидает ответа')
+          }
           click={() => go('Задачи')}
         />
         <Metric
@@ -445,7 +455,13 @@ export default function Overview(p: Props & { onEvent: (e: Row) => void }) {
                   <button
                     className="feed"
                     key={t.project + t.id}
-                    onClick={() => go('Задачи', t.project, t.id)}
+                    onClick={() =>
+                      go(
+                        t.status === 'Ожидает ответа' && t.id.startsWith('MS-') ? 'Студия' : 'Задачи',
+                        t.project,
+                        t.id,
+                      )
+                    }
                   >
                     <Kanban />
                     <span className="truncate">
@@ -502,6 +518,7 @@ export default function Overview(p: Props & { onEvent: (e: Row) => void }) {
                       {p.name}
                       <small>
                         {p.error ||
+                          p.tasks.find((t) => t.status === 'Ожидает ответа')?.title ||
                           p.tasks.find((t) => t.status === 'Заблокировано')?.title ||
                           issues.find((e) => e.project === p.id)?.title}
                       </small>

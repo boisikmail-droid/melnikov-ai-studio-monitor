@@ -4,13 +4,16 @@ import { spawnSync } from 'node:child_process'
 import type { DatabaseSync } from 'node:sqlite'
 import { Lang, parse, type SgNode } from '@ast-grep/napi'
 import { ignored, local, redact } from './projects.ts'
+import { dependencyMap, describeFile, htmlSources, relativeTarget, type Entry } from './dependencies.ts'
 
-type Entry = { file: string; stamp: string; symbols: string[]; imports: string[]; parsed: boolean }
 type Project = { id: string; path: string }
 type Mode = 'ECO' | 'STANDARD' | 'MAX'
+const maxSourceBytes = 2 * 1024 * 1024
+const maxSqlBytes = 98304
+const maxSyntaxChars = 98304
 const sensitive =
   /secret|credential|password|private[-_]?key|api[-_]?key|(^|[.\/_-])(env|auth[-_]?token|passwd|vault|id_rsa|id_ed25519)([.\/_-]|$)/i
-const source = /\.(?:[cm]?[jt]sx?|css|html|py|go|rs|java|cs|php|rb|vue|svelte|sql|swift|kt|c|h|cpp|hpp)$/i
+const source = /\.(?:[cm]?[jt]sx?|s?css|html|py|go|rs|java|cs|php|rb|vue|svelte|sql|swift|kt|c|h|cpp|hpp)$/i
 const clean = (s: string) => !sensitive.test(s) && redact(s) === s
 const terms = (query: string) =>
   [
@@ -41,7 +44,26 @@ export function clearContext(db: DatabaseSync, id: string) {
 
 // Save identifiers and module specifiers only, never source lines or user queries.
 function inspect(file: string, text: string, entry: Entry) {
-  if (!/\.[cm]?[jt]sx?$/i.test(file) || text.includes('\0')) return
+  const add = (dep: string) => {
+    if (
+      dep.length <= 96 &&
+      /^[\p{L}\d_@./-]+$/u.test(dep) &&
+      !dep.startsWith('/') &&
+      (!dep.startsWith('.') || relativeTarget(file, dep)) &&
+      !/(^|\/)\.[^.\/]/.test(dep) &&
+      !ignored.test(dep) &&
+      clean(dep) &&
+      entry.imports.length < 14 &&
+      !entry.imports.includes(dep)
+    )
+      entry.imports.push(dep)
+  }
+  if (/\.html$/i.test(file)) {
+    htmlSources(text, add)
+    entry.parsed = true
+    return
+  }
+  if (!/\.[cm]?[jt]sx?$/i.test(file)) return
   const lang = /\.tsx$/i.test(file) ? Lang.Tsx : /\.[cm]?ts$/i.test(file) ? Lang.TypeScript : Lang.JavaScript
   const root = parse(lang, text).root()
   const visit = (node: SgNode, depth: number) => {
@@ -49,17 +71,7 @@ function inspect(file: string, text: string, entry: Entry) {
     const kind = String(node.kind())
     if (kind === 'export_statement' || kind === 'import_statement') {
       const dep = node.field('source')?.text().slice(1, -1)
-      if (
-        dep &&
-        dep.length <= 96 &&
-        /^[\w@./-]+$/.test(dep) &&
-        !dep.startsWith('/') &&
-        !/(^|\/)\.[^.\/]/.test(dep) &&
-        !ignored.test(dep) &&
-        clean(dep) &&
-        entry.imports.length < 14
-      )
-        entry.imports.push(dep)
+      if (dep) add(dep)
     }
     if (
       /^(?:function_declaration|class_declaration|interface_declaration|type_alias_declaration|enum_declaration|method_definition|variable_declarator)$/.test(
@@ -78,6 +90,14 @@ function inspect(file: string, text: string, entry: Entry) {
       for (const child of node.namedChildren().slice(0, 180)) visit(child, depth + 1)
   }
   visit(root, 0)
+  if (entry.imports.length < 14 && /\b(?:import|require)\s*\(/.test(text)) {
+    for (const call of root.findAll({ rule: { kind: 'call_expression' } }).slice(0, 256)) {
+      const fn = call.field('function')?.text()
+      if (fn !== 'require' && fn !== 'import') continue
+      const arg = call.field('arguments')?.namedChildren()[0]
+      if (arg?.kind() === 'string') add(arg.text().slice(1, -1))
+    }
+  }
   entry.parsed = true
 }
 
@@ -109,18 +129,35 @@ function mapFiles(root: string, previous: Map<string, Entry>, deadline: number) 
         try {
           const path = join(root, file)
           const stat = fs.lstatSync(path, { bigint: true })
-          if (!stat.isFile() || stat.nlink !== 1n || stat.size > 98304n || fs.realpathSync(path) !== path)
+          const limit = /\.sql$/i.test(file) ? maxSqlBytes : maxSourceBytes
+          if (!stat.isFile() || stat.nlink !== 1n || stat.size > limit || fs.realpathSync(path) !== path)
             continue
           if (bytes + Number(stat.size) > 3200000) continue
           bytes += Number(stat.size)
-          const stamp = [stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join(':')
+          const stamp = ['map2', stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join(':')
           const cached = previous.get(file)
           if (cached?.stamp === stamp) {
             entries.push(cached)
             continue
           }
-          const entry: Entry = { file, stamp, symbols: [], imports: [], parsed: false }
-          if (/\.[cm]?[jt]sx?$/i.test(file)) inspect(file, fs.readFileSync(path, 'utf8'), entry)
+          const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+            fs.readFileSync(path),
+          )
+          if (text.includes('\0')) continue
+          let lines = text.length && !/[\n\r]$/.test(text) ? 1 : 0
+          for (let n = 0; n < text.length; n++) {
+            if (text[n] === '\n' || (text[n] === '\r' && text[n + 1] !== '\n')) lines++
+          }
+          const entry: Entry = {
+            file,
+            stamp,
+            symbols: [],
+            imports: [],
+            parsed: false,
+            chars: text.length,
+            lines,
+          }
+          inspect(file, text.slice(0, maxSyntaxChars), entry)
           entries.push(entry)
         } catch {
           /* File may have disappeared while enumerating the project. */
@@ -162,7 +199,9 @@ function contains(root: string, entries: Entry[], words: string[], tools: string
   for (const path of paths) {
     if (performance.now() >= deadline) break
     try {
-      if (fs.realpathSync(path) !== path || fs.statSync(path).size > 98304) continue
+      const stat = fs.lstatSync(path)
+      if (!stat.isFile() || stat.nlink !== 1 || fs.realpathSync(path) !== path || stat.size > maxSourceBytes)
+        continue
       const text = fs.readFileSync(path, 'utf8').toLowerCase()
       if (words.some((w) => text.includes(w))) hits.add(path)
     } catch {}
@@ -196,10 +235,21 @@ export function projectContext(db: DatabaseSync, project: Project, query: string
     const tools = ['SQLite']
     if (entries.some((e) => e.parsed)) tools.push('ast-grep')
     const match = (s: string) => words.some((w) => s.toLowerCase().includes(w))
+    const request = redact(query.slice(0, 8000)).toLowerCase().replaceAll('\\', '/')
+    const links = dependencyMap(entries)
+    const adjacent = new Set<string>()
+    for (const [file, { incoming, outgoing }] of links) {
+      if (!request.includes(file.toLowerCase())) continue
+      for (const dep of [...incoming, ...outgoing]) if (links.has(dep)) adjacent.add(dep)
+    }
     const ranked = entries
       .map((e) => {
         const symbols = e.symbols.filter(match)
-        const score = (match(e.file) ? 5 : 0) + (symbols.length ? 8 : 0) + (e.imports.some(match) ? 2 : 0)
+        const score =
+          (match(e.file) ? 5 : 0) +
+          (symbols.length ? 8 : 0) +
+          (e.imports.some(match) ? 2 : 0) +
+          (request.includes(e.file.toLowerCase()) ? 32 : adjacent.has(e.file) ? 16 : 0)
         return { e, symbols, score }
       })
       .sort((a, b) => b.score - a.score)
@@ -218,10 +268,9 @@ export function projectContext(db: DatabaseSync, project: Project, query: string
         0,
         mode === 'ECO' ? 1 : 4,
       )
-      const deps = mode === 'ECO' ? [] : e.imports.slice(0, mode === 'MAX' ? 4 : 2)
-      const line =
-        e.file + (names.length ? ' · ' + names.join(', ') : '') + (deps.length ? ' → ' + deps.join(', ') : '')
-      if (lines.join('\n').length + line.length > chars) continue
+      const remaining = chars - lines.join('\n').length - (lines.length ? 1 : 0)
+      const line = describeFile(e, names, links, mode === 'ECO' ? 1 : mode === 'MAX' ? 4 : 2, remaining)
+      if (line.length > remaining) continue
       lines.push(line)
       if (lines.length === max) break
     }

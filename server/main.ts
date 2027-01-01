@@ -8,10 +8,16 @@ import { createStore } from './store.ts'
 import { local, discover, diff, staticRoot, redact } from './projects.ts'
 import { parseBody, requiredString, apiError } from './apiInput.ts'
 import { createStudio } from './studio.ts'
-import { checkLocal, startLocal } from './ollama.ts'
-import { checkKimi, bindKimiKey } from './kimi.ts'
-import { checkKimiCode } from './kimicode.ts'
-import { availableModels } from './models.ts'
+import { availableModels, openCodeCatalog, invalidateOpenCodeCatalog } from './models.ts'
+import { createOpenCodeAuthController } from './opencodeAuth.ts'
+import { preflightMetadata } from './preflightCache.ts'
+import { isOpenCodeProvider } from '../shared.ts'
+import { selectedOpenCodeModel } from './opencodePolicy.ts'
+import { browseFolders, folderPath } from './folders.ts'
+import { openRegisteredProjectFolder } from './openProjectFolder.ts'
+import { MemoryConflict, readProjectMemory, saveProjectMemory } from './projectMemory.ts'
+import { QuestionConflict, QuestionNotFound } from './questions.ts'
+import { createGraphify } from './graphify.ts'
 
 const home = resolve(process.env.MONITOR_HOME || join(homedir(), '.ai-studio-monitor'))
 fs.mkdirSync(home, { recursive: true })
@@ -48,14 +54,33 @@ function notify() {
 }
 const store = createStore(home, notify),
   secret = randomUUID()
-bindKimiKey(() => store.preferences().kimiKey || process.env.STUDIO_KIMI_KEY || '')
-const studio = createStudio(store, notify)
+let auth: ReturnType<typeof createOpenCodeAuthController> | undefined
+const studio = createStudio(
+  store,
+  notify,
+  undefined,
+  undefined,
+  true,
+  true,
+  createGraphify(home),
+  () => !!auth?.busy(),
+)
+auth = createOpenCodeAuthController({
+  savedKimiKey: () => store.preferences().kimiKey,
+  studioBusy: () => studio.running() > 0,
+  notify,
+  invalidate() {
+    invalidateOpenCodeCatalog()
+    preflightMetadata.invalidate()
+  },
+})
 const control = randomUUID()
 let ticket = '',
   expires = 0
 let port = Number(process.env.MONITOR_PORT || store.settings.port)
 const host = '127.0.0.1'
 function stop() {
+  auth?.close()
   studio.close()
   for (const c of clients) c.end()
   server.close()
@@ -117,7 +142,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET') {
       if (route === '/api/health') return send({ app: 'ai-studio-monitor', pid: process.pid })
       if (route === '/api/state') return send(snapshot())
-      if (route === '/api/models') return send(await availableModels(store.preferences().kimiKey || ''))
+      if (route === '/api/models') return send(await availableModels())
       return send({}, 404)
     }
     if (req.method !== 'POST' || !h['content-type']?.startsWith('application/json')) return deny()
@@ -142,22 +167,48 @@ const server = http.createServer(async (req, res) => {
       case '/api/studio':
         if (!authorized || h.origin !== origin) return deny()
         try {
-          if (d.action === 'startLocal') return send(await startLocal())
-          if (d.action === 'checkLocal') return send(await checkLocal(new AbortController().signal))
-          if (d.action === 'checkKimi') return send(await checkKimi(AbortSignal.timeout(60000)))
-          if (d.action === 'checkKimiCode') return send(await checkKimiCode(AbortSignal.timeout(90000)))
+          if (['startLocal', 'checkLocal', 'checkKimi', 'checkKimiCode'].includes(String(d.action)))
+            throw Error('Исполнение и проверка доступности моделей выполняются через OpenCode.')
+          if (d.action === 'agent') {
+            if (!isOpenCodeProvider(d.provider)) throw Error('Выберите OpenCode.')
+            const model = selectedOpenCodeModel(d.provider, d.model)
+            if (!(await openCodeCatalog()).models.includes(model))
+              throw Error(
+                'Модель не подтверждена каталогом OpenCode. Обновите список или проверьте авторизацию.',
+              )
+          }
+          if (d.action === 'checkOpenCode') {
+            const catalog = await openCodeCatalog(true)
+            return send({
+              name:
+                catalog.models.length +
+                ' моделей в каталоге OpenCode' +
+                (catalog.unavailable.length ? '; недоступно сейчас: ' + catalog.unavailable.join(', ') : ''),
+            })
+          }
           if (
             (d.action === 'plan' || d.action === 'create') &&
             !studio.snapshot().teams[requiredString(d.project, 'проект')]
           )
             throw Error('Назначьте проекту руководителя и исполнителей')
-          return send(studio.command(d))
+          const verifiedGraph = await studio.validateGraphRequest(d)
+          return send(studio.command(d, verifiedGraph))
         } catch (e) {
+          if (e instanceof MemoryConflict) return send({ error: e.message, revision: e.revision }, 409)
+          if (e instanceof QuestionConflict) return send({ error: e.message }, 409)
+          if (e instanceof QuestionNotFound) return send({ error: e.message }, 404)
           return send({ error: e instanceof Error ? redact(e.message).slice(0, 500) : 'Ошибка студии' }, 400)
+        }
+      case '/api/opencode-auth':
+        if (!authorized || h.origin !== origin) return deny()
+        try {
+          return send(auth!.command(d))
+        } catch (e) {
+          return send({ error: apiError(e, route) }, 400)
         }
       case '/api/stop':
         if (d.secret !== secret) return deny()
-        if (studio.running()) return send({ error: 'Сначала остановите задачи студии' }, 409)
+        if (studio.running() || auth?.busy()) return send({ error: 'Сначала остановите задачи студии' }, 409)
         res.once('finish', stop)
         return send(result)
       case '/api/discover':
@@ -168,22 +219,92 @@ const server = http.createServer(async (req, res) => {
           if (!authorized || h.origin !== origin) return deny()
           members = studio.validateTeam(d.members)
         }
-        const project = store.add(d.path)
+        const project = store.add(members !== undefined ? folderPath(d.path) : d.path, members !== undefined)
         if (members) studio.saveTeam(project.id, members)
         result = project
         break
       }
+      case '/api/graphify': {
+        if (!authorized || h.origin !== origin) return deny()
+        try {
+          return send(await studio.graphCommand(d))
+        } catch (e) {
+          return send(
+            {
+              error:
+                e instanceof Error && e.message.startsWith('Graphify:')
+                  ? redact(e.message).slice(0, 400)
+                  : apiError(e, route),
+            },
+            400,
+          )
+        }
+      }
+      case '/api/skills': {
+        if (!authorized || h.origin !== origin) return deny()
+        return send(studio.skillCommand(d))
+      }
+      case '/api/project-memory': {
+        if (!authorized || h.origin !== origin) return deny()
+        const project = requiredString(d.project, 'проект')
+        if (!store.projects.has(project)) return send({ error: 'Проект не найден.' }, 404)
+        if (d.action === 'get') return send({ memory: readProjectMemory(store.db, project) })
+        if (d.action === 'snapshot') {
+          const memory = studio.jobMemory(project, requiredString(d.job, 'задачу'))
+          if (memory === undefined) return send({ error: 'Задача не найдена в этом проекте.' }, 404)
+          return send({ memory })
+        }
+        if (d.action !== 'save' || d.confirm !== true) return deny()
+        try {
+          const memory = saveProjectMemory(store.db, project, d.sections, d.revision)
+          notify()
+          return send({ memory })
+        } catch (e) {
+          if (e instanceof MemoryConflict) return send({ error: e.message, revision: e.revision }, 409)
+          throw e
+        }
+      }
+      case '/api/git': {
+        if (!authorized || h.origin !== origin) return deny()
+        try {
+          return send(
+            await (d.action === 'discardPreview' || d.action === 'discard'
+              ? studio.discardGitCommand(d)
+              : studio.gitCommand(d)),
+          )
+        } catch (e) {
+          return send(
+            { error: e instanceof Error ? redact(e.message).slice(0, 500) : 'Git-команда не подтверждена.' },
+            400,
+          )
+        }
+      }
+      case '/api/open-project-folder': {
+        if (!authorized || h.origin !== origin || d.confirm !== true) return deny()
+        try {
+          return send(await openRegisteredProjectFolder(store.projects, d))
+        } catch (e) {
+          return send({ error: apiError(e, route) }, 400)
+        }
+      }
+      case '/api/folders': {
+        if (!authorized || h.origin !== origin) return deny()
+        return send(browseFolders(d.path))
+      }
       case '/api/create-project': {
         if (!authorized || h.origin !== origin) return deny()
         const members = d.members === undefined ? undefined : studio.validateTeam(d.members)
-        const project = store.createProject(d.parent, d.name)
+        const project = store.createProject(folderPath(d.parent), d.name, true)
         if (members) studio.saveTeam(project.id, members)
         result = project
         break
       }
       case '/api/remove': {
+        if (!authorized || h.origin !== origin || d.confirm !== true) return deny()
         const id = requiredString(d.id, 'идентификатор проекта')
         if (studio.busy(id)) return send({ error: 'Сначала остановите задачу' }, 409)
+        if (!store.projects.has(id)) return send({ error: 'Проект не найден' }, 404)
+        studio.assertRemovable(id)
         store.remove(id)
         studio.remove(id)
         break

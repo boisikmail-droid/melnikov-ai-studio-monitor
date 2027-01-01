@@ -1,8 +1,17 @@
-import type { Job, StudioAgent } from '../shared.ts'
+import {
+  isOpenCodeProvider,
+  type Job,
+  type StudioAgent,
+  type SkillRef,
+  type AcceptanceSelection,
+} from '../shared.ts'
+import { selectedOpenCodeModel } from './opencodePolicy.ts'
 import { providers } from '../workers.ts'
 import { integer, modes, preference, type Mode } from './economy.ts'
 import { InputError, object, requiredString } from './apiInput.ts'
 import { redact } from './projects.ts'
+import { memoryRevision } from './projectMemory.ts'
+import { skillReferences } from './managedSkills.ts'
 
 export function input(value: unknown, max: number) {
   if (typeof value !== 'string' || !value.trim() || value.length > max)
@@ -13,6 +22,7 @@ export function input(value: unknown, max: number) {
 export type Limits = { mode?: Mode; budget?: number; parallelism?: number }
 export type RoleCommand = {
   action: 'role'
+  skillRefs?: SkillRef[]
   id?: string
   name: string
   instruction: string
@@ -21,6 +31,7 @@ export type RoleCommand = {
 }
 export type AgentCommand = {
   action: 'agent'
+  skillRefs?: SkillRef[]
   id?: string
   roleId: string
   person: string
@@ -41,23 +52,48 @@ export type NewJobCommand = Limits & {
   description: string
   provider?: StudioAgent['provider']
   planner?: string
+  diagnostic?: boolean
   confirm?: boolean
   finalReview?: boolean
+  memoryRevision?: string | null
+  graphContextId?: string
+  graphPolicy?: 'initial-orientation'
+  acceptance?: AcceptanceSelection
 }
 export type ExistingJobCommand = Limits & {
-  action: 'stop' | 'approve' | 'replan' | 'accept' | 'run'
+  action: 'stop' | 'approve' | 'replan' | 'accept' | 'run' | 'deleteJob' | 'dropGraphContext' | 'retryAuth'
   id: string
   confirm?: boolean
   revision?: string
   note?: string
+  stepIndex?: number
+  attempt?: number
+}
+export type AnswerQuestionCommand = {
+  action: 'answerQuestion'
+  id: string
+  project: string
+  questionId: string
+  attempt: number
+  optionId?: string
+  text?: string
+  confirm?: boolean
 }
 export type ParallelCommand = { action: 'parallel'; ids: string[]; confirm?: boolean }
-export type StudioCommand = CatalogCommand | NewJobCommand | ExistingJobCommand | ParallelCommand
+export type StudioCommand =
+  CatalogCommand | NewJobCommand | ExistingJobCommand | ParallelCommand | AnswerQuestionCommand
 
 function optionalString(value: unknown, field: string) {
   if (value === undefined) return undefined
   if (typeof value !== 'string') throw new InputError('Проверьте поле «' + field + '»')
   return value
+}
+function acceptanceSelection(value: unknown): AcceptanceSelection | undefined {
+  if (value === undefined) return undefined
+  const v = object(value)
+  if (Object.keys(v).some((k) => !['profile', 'testerId'].includes(k)) || v.profile !== 'html-js-v1')
+    throw new InputError('Выберите поддерживаемый профиль автоматической приёмки HTML/JS.')
+  return { profile: 'html-js-v1', testerId: requiredString(v.testerId, 'тестировщик') }
 }
 function optionalBoolean(value: unknown, field: string) {
   if (value === undefined) return undefined
@@ -103,6 +139,7 @@ export function parseStudioCommand(value: unknown): StudioCommand {
         instruction: requiredString(d.instruction, 'инструкцию'),
         write: optionalBoolean(d.write, 'право записи'),
         preferredModel: preference(d.preferredModel),
+        skillRefs: skillReferences(d.skillRefs),
       }
     case 'agent': {
       const engine = provider(d.provider)
@@ -113,8 +150,9 @@ export function parseStudioCommand(value: unknown): StudioCommand {
         roleId: requiredString(d.roleId, 'роль'),
         person: requiredString(d.person, 'имя агента'),
         provider: engine,
-        model: preference(d.model),
+        model: isOpenCodeProvider(engine) ? selectedOpenCodeModel(engine, d.model) : preference(d.model),
         instruction: optionalString(d.instruction, 'инструкция'),
+        skillRefs: skillReferences(d.skillRefs),
       }
     }
     case 'deleteAgent':
@@ -139,10 +177,52 @@ export function parseStudioCommand(value: unknown): StudioCommand {
         description: requiredString(d.description, 'описание задачи'),
         provider: provider(d.provider),
         planner: optionalString(d.planner, 'руководитель'),
+        diagnostic: optionalBoolean(d.diagnostic, 'разбор остановки'),
         finalReview: optionalBoolean(d.finalReview, 'финальная приёмка'),
+        acceptance: acceptanceSelection(d.acceptance),
+        memoryRevision: memoryRevision(d.memoryRevision, true),
+        graphContextId: optionalString(d.graphContextId, 'снимок Graphify'),
+        graphPolicy:
+          d.graphPolicy === undefined
+            ? undefined
+            : d.graphPolicy === 'initial-orientation'
+              ? 'initial-orientation'
+              : (() => {
+                  throw new InputError('Подтвердите режим начальной ориентации Graphify.')
+                })(),
         confirm: optionalBoolean(d.confirm, 'подтверждение'),
         ...readLimits(d),
       }
+    case 'answerQuestion':
+      if (
+        Object.keys(d).some(
+          (k) =>
+            !['action', 'id', 'project', 'questionId', 'attempt', 'optionId', 'text', 'confirm'].includes(k),
+        )
+      )
+        throw new InputError('Ответ не меняет настройки задачи.')
+      return {
+        action: d.action,
+        id: requiredString(d.id, 'задачу'),
+        project: requiredString(d.project, 'проект'),
+        questionId: requiredString(d.questionId, 'вопрос'),
+        attempt: integer(d.attempt, 1, 1_000_000),
+        optionId: optionalString(d.optionId, 'вариант'),
+        text: optionalString(d.text, 'ответ'),
+        confirm: optionalBoolean(d.confirm, 'подтверждение'),
+      }
+    case 'retryAuth':
+      if (Object.keys(d).some((k) => !['action', 'id', 'stepIndex', 'attempt', 'confirm'].includes(k)))
+        throw new InputError('Повтор авторизации не меняет параметры задачи.')
+      return {
+        action: d.action,
+        id: requiredString(d.id, 'задачу'),
+        stepIndex: integer(d.stepIndex, 0, 1000000),
+        attempt: integer(d.attempt, 1, 1000000),
+        confirm: optionalBoolean(d.confirm, 'подтверждение'),
+      }
+    case 'dropGraphContext':
+    case 'deleteJob':
     case 'stop':
     case 'approve':
     case 'replan':

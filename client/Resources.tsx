@@ -1,3 +1,4 @@
+import { isKimiEvent } from './executionModels'
 import React, { useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Activity, CalendarDays, Cpu, Database, HardDrive, MemoryStick, Sparkles } from 'lucide-react'
@@ -302,7 +303,7 @@ function Chart({ rows, spans }: { rows: Row[]; spans: Map<number, number> }) {
           <small className="muted">
             {
               [
-                'Сумма по ответам Codex и Kimi студии',
+                'Сообщённые облачные токены Codex, Kimi и OpenCode',
                 'Бирюзовый — входящие, синий — исходящие',
                 'Кешированные входящие / все входящие с данными о кеше',
                 'Уникальные сессии с событиями в интервале',
@@ -390,7 +391,7 @@ export default function Resources({ state, events, projects, go, search }: Props
     kimiStops = 0
   for (const e of events) {
     if (Date.parse(e.time) < new Date().setHours(0, 0, 0, 0)) continue
-    if (e.source !== 'Студия · Kimi' && e.source !== 'Студия · Kimi Code') continue
+    if (!isKimiEvent(e)) continue
     if (e.type === 'usage' && e.usage) {
       kimiRequests++
       const hour = e.time.slice(0, 13)
@@ -432,7 +433,8 @@ export default function Resources({ state, events, projects, go, search }: Props
           {period === 'Текущая сессия' && <small>Последняя активная · {current || 'нет данных'}</small>}
         </div>
         <small className="muted">
-          Codex JSONL и Kimi API · {calculated ? 'включая разности счётчиков' : 'отчёты об использовании'} ·{' '}
+          Облачные отчёты Codex, Kimi и OpenCode ·{' '}
+          {calculated ? 'включая разности счётчиков' : 'отчёты об использовании'} ·{' '}
           {fmt(rows.filter((r) => r.usage).length)} записей
         </small>
       </div>
@@ -615,7 +617,7 @@ export default function Resources({ state, events, projects, go, search }: Props
             <Activity /> Монитор<strong>{pct(system.self)} CPU</strong>
             <small>{fmt(system.rss / 2 ** 20)} МиБ RAM</small>
           </div>
-          <div title="API Moonshot не сообщает остаток квоты подписки; показана наблюдаемая активность Kimi за сегодня.">
+          <div title="Остаток квоты не выводится из числа токенов; показана наблюдаемая активность Kimi за сегодня.">
             <Sparkles /> Kimi · сегодня
             <strong>{kimiRequests ? fmt(kimiRequests) + ' запросов' : '—'}</strong>
             <small>

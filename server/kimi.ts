@@ -96,7 +96,13 @@ export async function checkKimi(signal: AbortSignal) {
   return { name: keyOf() && subscriptionKey(keyOf()) ? codeModel() : kimiModel }
 }
 export async function executeKimi(
-  opt: Options & { planning?: boolean; pool?: string[]; implementation?: boolean; edit?: Edit },
+  opt: Options & {
+    planning?: boolean
+    pool?: string[]
+    implementation?: boolean
+    edit?: Edit
+    separateDocs?: boolean
+  },
 ) {
   const signal = AbortSignal.any([opt.signal, AbortSignal.timeout(30 * 60 * 1000)])
   const key = keyOf()
@@ -158,6 +164,7 @@ export async function executeKimi(
       prompt: opt.prompt,
       simple: opt.simple,
       implementation: opt.implementation,
+      separateDocs: opt.separateDocs,
       edit: opt.edit,
       report: opt.report,
       files,

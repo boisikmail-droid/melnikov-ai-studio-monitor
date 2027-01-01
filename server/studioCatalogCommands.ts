@@ -5,8 +5,12 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { StudioAgent, StudioRole } from '../shared.ts'
 import { providers } from '../workers.ts'
 import { preference } from './economy.ts'
+import { isOpenCodeProvider } from '../shared.ts'
+import { selectedOpenCodeModel } from './opencodePolicy.ts'
 import { profileDirectory } from './roleCatalog.ts'
+import { resolveRolePrompt } from './rolePrompt.ts'
 import { input, type CatalogCommand } from './studioCommands.ts'
+import { resolveSkills } from './managedSkills.ts'
 
 type Context = {
   db: DatabaseSync
@@ -31,6 +35,13 @@ function saveAgentFile(agent: StudioAgent) {
     `model = ${tomlString(agent.preferredModel || '')}`,
     `write = ${agent.write}`,
     `instructions = ${tomlString(agent.instruction)}`,
+    ...(agent.skillRefs?.length
+      ? [
+          'skills = [' +
+            agent.skillRefs.map((r) => tomlString(r.id + '@' + r.version + '#' + r.hash)).join(', ') +
+            ']',
+        ]
+      : []),
     '',
   ].join('\n')
   fs.writeFileSync(join(dir, agent.id.slice('agent:'.length) + '.toml'), text, { mode: 0o600 })
@@ -41,12 +52,15 @@ export function catalogCommand(d: CatalogCommand, context: Context) {
   if (d.action === 'role') {
     if (d.id && !roles.has(d.id)) throw Error('Нет роли')
     const preferredModel = preference(d.preferredModel)
+    const refs = d.skillRefs ?? (d.id ? roles.get(d.id)?.skillRefs : undefined)
+    resolveSkills(db, refs)
     const r: StudioRole = {
+      ...(refs?.length ? { skillRefs: refs } : {}),
       id: d.id || randomUUID(),
       name: input(d.name, 48),
       instruction: input(d.instruction, 12000),
       write: d.write === true,
-      ...(preferredModel ? { preferredModel } : {}),
+      ...(preferredModel ? { preferredModel } : {}), // Legacy input compatibility; new role UI leaves this unset.
     }
     putRole(r)
     notify()
@@ -59,14 +73,22 @@ export function catalogCommand(d: CatalogCommand, context: Context) {
     const person = input(d.person, 64)
     if (d.id !== undefined && !agents.has(d.id)) throw Error('Агент не найден')
     const id = d.id ?? 'agent:' + randomUUID()
-    const model = preference(d.model)
+    const model = isOpenCodeProvider(d.provider)
+      ? selectedOpenCodeModel(d.provider, d.model)
+      : preference(d.model)
+    const refs = d.skillRefs ?? (d.id ? agents.get(d.id)?.skillRefs : source.skillRefs)
+    resolveSkills(db, refs)
+    const previous = d.id ? agents.get(d.id) : undefined
+    const defaultInstruction =
+      previous?.roleId === source.id ? previous.instruction : resolveRolePrompt(source).instruction
     const agent: StudioAgent = {
+      ...(refs?.length ? { skillRefs: refs } : {}),
       id,
       person,
       name: source.name,
       roleId: source.id,
       instruction: input(
-        typeof d.instruction === 'string' && d.instruction.trim() ? d.instruction : source.instruction,
+        typeof d.instruction === 'string' && d.instruction.trim() ? d.instruction : defaultInstruction,
         12000,
       ),
       write: source.write,

@@ -21,6 +21,7 @@ export interface Props {
   projects: Project[]
   go: (page: string, project?: string, search?: string, action?: 'compose') => void
   post: (route: string, data: unknown) => Promise<any>
+  refresh?: () => Promise<void>
   theme: string
   setTheme: (s: string) => void
 }

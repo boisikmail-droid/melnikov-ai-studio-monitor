@@ -92,28 +92,6 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.studio .runChart {
-  display: grid;
-  gap: 12px;
-  background: var(--bg);
-  padding: 16px;
-  border-radius: 10px;
-}
-.studio .barRow {
-  display: grid;
-  align-items: center;
-  grid-template-columns: minmax(65px, 1fr) minmax(70px, 3fr) minmax(48px, 1fr);
-  gap: 10px;
-}
-.studio .barTrack {
-  background: var(--border);
-  overflow: hidden;
-  border-radius: 4px;
-}
-.studio .barTrack div {
-  height: 9px;
-  border-radius: 4px;
-}
 .studio .spread {
   flex-wrap: wrap;
 }
@@ -133,12 +111,6 @@
   }
   .studio .tabs button {
     padding: 8px;
-  }
-  .studio .runChart {
-    padding: 10px;
-  }
-  .studio .barRow {
-    gap: 5px;
   }
   .studio .toolbar button {
     white-space: normal;
@@ -303,8 +275,287 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-.workNow,.jobPulse {display:grid;gap:8px;min-width:0;overflow-wrap:anywhere}
-.workNow {border-left:3px solid var(--accent);margin-bottom:14px}
-.workNow .jobPulse {border-top:1px solid var(--line);padding-top:8px}
-.jobPulse {font-size:13px;line-height:1.55}
-.jobPulse .row {flex-wrap:wrap}
+.workNow,
+.jobPulse {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.workNow {
+  border-left: 3px solid var(--accent);
+  margin-bottom: 14px;
+}
+.workNow .jobPulse {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.jobPulse {
+  font-size: 13px;
+  line-height: 1.55;
+}
+.jobPulse .row {
+  flex-wrap: wrap;
+}
+
+/* M58: compact chronological execution log and local folder picker */
+.jobTimeline,
+.timelineEntry {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.timelineEntry {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.timelineEntry pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 22rem;
+  overflow: auto;
+}
+.folderBrowser {
+  border: 1px solid var(--border);
+  padding: 0.7rem;
+  border-radius: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.folderList {
+  display: grid;
+  gap: 0.35rem;
+  max-height: 15rem;
+  overflow: auto;
+}
+.folderList button {
+  justify-content: flex-start;
+  text-align: left;
+  min-width: 0;
+}
+.folderList button span {
+  overflow-wrap: anywhere;
+}
+
+.economyStage,
+.smartEconomy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.economyStage > .stack {
+  padding-top: 12px;
+}
+.economyMeasure {
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+}
+.economyMeasure > div {
+  min-width: 0;
+}
+.economyMeasure strong {
+  font-variant-numeric: tabular-nums;
+}
+
+/* M67: bounded interaction log, native disclosures and observed attempt rows. */
+.taskDisclosure,
+.taskDisclosureBody,
+.stageAttempt,
+.roleSnapshotEntry {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.taskDisclosureSummary {
+  cursor: pointer;
+  padding: 7px 0;
+  color: var(--text);
+  font-size: 15px;
+}
+.taskDisclosureSummary strong {
+  font-weight: 650;
+}
+.taskDisclosure[open] > .taskDisclosureSummary {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.taskDisclosureBody {
+  padding-top: 12px;
+}
+.taskDisclosureBody > .panel {
+  border: 0;
+  padding: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.detailToggles {
+  justify-content: flex-start;
+  gap: 8px;
+}
+.reviewFolder > button {
+  justify-self: start;
+  text-align: left;
+  white-space: normal;
+  max-width: 100%;
+}
+.timelineScroll {
+  display: grid;
+  gap: 8px;
+  max-height: min(60vh, 590px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  min-width: 0;
+  padding-right: 5px;
+  scrollbar-gutter: stable;
+}
+.timelineScroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.timelineOlder {
+  white-space: normal;
+  min-height: 36px;
+}
+.stageAttemptList {
+  display: grid;
+  gap: 7px;
+}
+.stageAttempt {
+  display: grid;
+  gap: 5px;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.stageAttempt .observedDuration {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.stageDisclosureTitle {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  max-width: 95%;
+}
+.stageDisclosureTitle > small {
+  font-weight: 500;
+}
+.roleSnapshotEntry {
+  border: 1px solid var(--border);
+  padding: 10px;
+  border-radius: 8px;
+  gap: 6px;
+}
+.roleSnapshotEntry .roleBrief {
+  margin: 0;
+  line-height: 1.5;
+  color: var(--text);
+}
+.roleFullInstruction pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 300px;
+  overflow: auto;
+  font: inherit;
+  line-height: 1.5;
+}
+@media (max-width: 560px) {
+  .timelineScroll {
+    max-height: min(52vh, 440px);
+  }
+  .taskDisclosureSummary {
+    font-size: 14px;
+  }
+  .detailToggles button {
+    white-space: normal;
+  }
+}
+
+/* M70: separate explicit Git-aware discard; action remains visible outside disclosure panels. */
+.discardTaskAction {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  min-width: 0;
+}
+.discardTaskAction button {
+  align-self: flex-start;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+.discardTaskPreview,
+.discardBranchSummary {
+  min-width: 0;
+}
+.discardTaskPreview code,
+.discardTaskPreview p,
+.discardTaskPreview small,
+.discardTaskPreview .warning {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.discardPathList {
+  margin: 0;
+  padding: 0;
+  max-height: 30vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+.discardPathList li {
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.discardTaskPreview .row button {
+  max-width: 100%;
+  white-space: normal;
+}
+
+/* M71: explicit protected test cycle, bounded and readable on mobile. */
+.acceptanceComposer,
+.acceptanceDetails,
+.acceptanceRun,
+.frozenTests,
+.acceptancePulse {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.acceptanceComposer h3,
+.acceptanceDetails b {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.acceptanceComposer select {
+  width: 100%;
+  min-width: 0;
+}
+.acceptanceComposer p {
+  margin: 0;
+  line-height: 1.55;
+}
+.frozenTests code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.acceptanceChecks {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+.acceptanceChecks li {
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+.acceptanceChecks li b {
+  display: inline;
+}
+.acceptanceRunList {
+  min-width: 0;
+}

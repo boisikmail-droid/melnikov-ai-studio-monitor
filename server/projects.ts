@@ -10,6 +10,10 @@ export const staticRoot = path.join(monitorRoot, 'dist')
 export const ignored =
   /(^|[\\/])(\.git|node_modules|dist|build|target|out|coverage|\.next|\.venv|vendor|\.cache|__pycache__|\.idea|\.turbo|tmp|temp|\.env[^\\/]*|[^\\/]*\.(?:tmp|swp|log|pem|key|pfx)|~[^\\/]*)($|[\\/])/i
 export function redact(s: string) {
+  return redactFull(s).slice(0, 100000)
+}
+// File tools validate every byte before showing a fragment. Only logs need a length cap.
+export function redactFull(s: string) {
   return s
     .replace(/-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n]*PRIVATE KEY-----|$)/gi, '[скрыто]')
     .replace(/(?:proxy-authorization|authorization|(?:set-)?cookie)["']?\s*[:=][^\n]*/gi, '[заголовок скрыт]')
@@ -20,7 +24,6 @@ export function redact(s: string) {
     )
     .replace(/\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-|eyJ)[\w./+=-]{8,}/g, '[скрыто]')
     .replace(/\b[A-Za-z0-9_+/=-]{48,}\b/g, '[скрыто]')
-    .slice(0, 100000)
 }
 export function local(s: unknown) {
   if (typeof s !== 'string' || !path.isAbsolute(s) || /^[\\/]{2}|[\x00-\x1f]/.test(s) || s.length > 1000)

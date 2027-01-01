@@ -3,30 +3,45 @@ export function agents(events: Row[], state?: State) {
   const groups = new Map<string, Row[]>()
   for (const e of events)
     if (e.session) {
-      if (!groups.has(e.session)) groups.set(e.session, [])
-      groups.get(e.session)!.push(e)
+      const key = e.project + '/' + e.session
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key)!.push(e)
     }
-  return Array.from(groups, ([id, events]) => {
+  return Array.from(groups, ([, events]) => {
+    const id = events[0].session
     const e = events[0],
-      last = events.find((e) => ['start', 'finish', 'stop', 'blocked', 'decision'].includes(e.type))
+      last = events.find((e) =>
+        ['start', 'finish', 'stop', 'blocked', 'decision', 'question', 'questionCancelled'].includes(e.type),
+      )
     const p = state?.projects.find((p) => p.id === e.project)
+    const job = state?.studio?.jobs.find((j) => j.id === e.task && j.project === e.project)
+    const pending =
+      job?.status === 'Ожидает ответа' && job.question && job.steps[job.question.stepIndex]?.session === id
     const status =
-      last?.type === 'blocked'
-        ? 'Заблокировано'
-        : last?.type === 'finish'
-          ? 'Завершил работу'
-          : last?.type === 'stop'
-            ? 'Остановлен'
-            : last?.type === 'decision'
-              ? 'Требуется решение пользователя'
-              : !last ||
-                  state?.diagnostics.Codex ||
-                  p?.paused ||
-                  p?.archived ||
-                  p?.error ||
-                  Date.now() - Date.parse(e.time) > 900000
-                ? 'Состояние неизвестно'
-                : 'Работает'
+      last?.type === 'question'
+        ? pending
+          ? 'Требуется решение пользователя'
+          : 'Обращение завершено'
+        : last?.type === 'questionCancelled'
+          ? 'Остановлен'
+          : pending
+            ? 'Требуется решение пользователя'
+            : last?.type === 'blocked'
+              ? 'Заблокировано'
+              : last?.type === 'finish'
+                ? 'Завершил работу'
+                : last?.type === 'stop'
+                  ? 'Остановлен'
+                  : last?.type === 'decision'
+                    ? 'Требуется решение пользователя'
+                    : !last ||
+                        state?.diagnostics.Codex ||
+                        p?.paused ||
+                        p?.archived ||
+                        p?.error ||
+                        Date.now() - Date.parse(e.time) > 900000
+                      ? 'Состояние неизвестно'
+                      : 'Работает'
     return {
       id,
       events,
@@ -43,6 +58,7 @@ export const kinds: Record<string, string> = {
   complete: 'Проект завершён',
   error: 'Ошибка',
   decision: 'Нужно решение',
+  question: 'Ожидает ответа',
   blocked: 'Задача заблокирована',
   budget: 'Бюджет',
   anomaly: 'Аномалия',

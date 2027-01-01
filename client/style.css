@@ -1007,9 +1007,23 @@ main > [role] {
     animation: none !important;
   }
 }
- .agentBuilder {
+.agentBuilder {
   display: grid;
   gap: 18px;
+}
+.agentBuilder .agentFields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.agentBuilder .agentFields legend {
+  font-weight: 600;
+  padding: 0 0 8px;
+}
+.agentBuilder .constructorAccess {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .agentBuilder .formGrid {
   display: grid;
@@ -1037,5 +1051,357 @@ main > [role] {
   color: var(--muted);
 }
 @media (max-width: 700px) {
-  .agentBuilder .formGrid { grid-template-columns: 1fr; }
+  .agentBuilder .formGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.gitPanel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gitPanel h3 {
+  margin: 0;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.gitPanel svg {
+  flex: none;
+}
+.gitSummary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 8px;
+}
+.gitSummary > div {
+  min-width: 0;
+  padding: 7px;
+  background: var(--bg);
+  border-radius: 6px;
+}
+.gitSummary strong {
+  display: block;
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+.gitFile {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 0;
+  min-width: 0;
+}
+.gitFile span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gitFile code {
+  white-space: pre;
+}
+.gitDetails pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 260px;
+  overflow: auto;
+}
+.gitPanel .warning {
+  overflow-wrap: anywhere;
+}
+
+.memoryPanel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.memoryPanel h3 {
+  margin: 0;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.memoryPanel svg {
+  flex: none;
+}
+.memorySections {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.memoryField {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+.memoryField textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+}
+.memoryField strong {
+  overflow-wrap: anywhere;
+}
+.memoryText {
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.memoryConflict {
+  border: 1px solid var(--border);
+  padding: 10px;
+  border-radius: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .memorySections {
+    grid-template-columns: 1fr;
+  }
+}
+
+.questionPanel {
+  border: 1px solid var(--yellow);
+  border-radius: 12px;
+  padding: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.questionPanel h3 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--yellow);
+}
+.questionPanel svg {
+  flex: none;
+}
+.questionState {
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 9px;
+  overflow-wrap: anywhere;
+}
+.questionText {
+  font-size: 1.04em;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionOptions {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+}
+.questionOption {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  align-items: flex-start;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px;
+  gap: 9px;
+}
+.questionOption input {
+  flex: none;
+  margin-top: 3px;
+}
+.questionOption span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.questionOptions textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+}
+.questionDraft {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionHistoryEntry {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.questionPreview {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.jobList .questionPreview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* M63: opt-in, versioned text skills and local Graphify controls. */
+.skillsPanel,
+.graphifyPanel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  min-width: 0;
+  gap: 10px;
+}
+.skillsLibrary h2,
+.graphifyPanel h3,
+.taskSkills h3,
+.taskGraphify h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.skillsLibrary h2 svg,
+.graphifyPanel h3 svg,
+.taskSkills h3 svg,
+.taskGraphify h3 svg {
+  flex: none;
+}
+.skillCards,
+.skillChoices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+.skillCards > *,
+.skillChoices > *,
+.skillInfo,
+.graphContext,
+.graphQuery {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.skillInfo {
+  gap: 5px;
+}
+.skillChoice,
+.agentBuilder label.skillChoice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.skillChoice input {
+  width: auto;
+  margin: 4px 0 0;
+}
+.skillChoice span {
+  min-width: 0;
+}
+.skillChoice small {
+  display: block;
+  margin-top: 4px;
+}
+.skillTags {
+  display: inline-flex;
+  gap: 5px;
+  margin-top: 5px;
+  max-width: 100%;
+}
+.skillTags .badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.skillText {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  max-height: 340px;
+  overflow: auto;
+  margin: 0;
+}
+.skillImport textarea,
+.graphQuery input {
+  width: 100%;
+  min-width: 0;
+}
+.graphifyPanel .row,
+.skillsLibrary .row {
+  flex-wrap: wrap;
+}
+.graphifyPanel button,
+.skillsLibrary button {
+  max-width: 100%;
+  white-space: normal;
+}
+.graphAttached {
+  border-color: var(--accent);
+}
+@media (max-width: 700px) {
+  .skillCards,
+  .skillChoices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .skillsPanel,
+  .graphifyPanel {
+    padding: 10px;
+  }
+}
+.graphRefreshState {
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.graphRefreshState strong,
+.graphLastIndex {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.graphLastIndex {
+  gap: 4px;
+  padding: 8px;
+  border-left: 2px solid var(--border);
+}
+.graphAutoSetting {
+  gap: 8px;
+}
+.graphAutoSetting small {
+  overflow-wrap: anywhere;
+}
+.taskGraphRefresh {
+  min-width: 0;
+}
+
+.openCodeConnections,
+.openCodeConnections .authProvider,
+.authJobIssue {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.openCodeConnections h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.openCodeConnections .row button {
+  max-width: 100%;
+  white-space: normal;
 }

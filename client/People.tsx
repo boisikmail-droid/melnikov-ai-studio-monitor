@@ -2,8 +2,10 @@ import React, { useState } from 'react'
 import { UsersRound, History } from 'lucide-react'
 import type { State, Project } from '../shared'
 import type { Props } from './contract'
-import { workers, providers } from '../workers'
+import { workers, sourceName } from '../workers'
+import { executable, modelAuth } from './executionModels'
 import { activity } from './activity'
+import { workerAssignments } from './jobObservation'
 import './people.css'
 type Studio = NonNullable<State['studio']>
 export function Picker({
@@ -25,42 +27,51 @@ export function Picker({
         </button>
       </div>
       <div className="pickGrid">
-        {providers.map(
-          (source) =>
-            all.some((r) => r.provider === source) && (
-              <div key={source}>
-                <b>
-                  {source === 'qwen'
-                    ? 'Qwen · локально'
-                    : source === 'kimi-code'
-                      ? 'Kimi Code · CLI'
-                      : source === 'kimi'
-                        ? 'Kimi · API'
-                        : 'GPT · лимит Codex'}
-                </b>
-                {all
-                  .filter((r) => r.provider === source)
-                  .map((r) => (
-                    <label key={r.id} className="pickWorker">
-                      <input
-                        type="checkbox"
-                        checked={ids.includes(r.id)}
-                        disabled={ids.length >= 8 && !ids.includes(r.id)}
-                        onChange={(e) =>
-                          change(e.target.checked ? [...ids, r.id] : ids.filter((k) => k !== r.id))
-                        }
-                      />
-                      <span>
-                        {r.person}
-                        <small>
-                          {studio.roles.find((x) => x.id === r.roleId)?.name}
-                          {r.write ? ' · запись' : ''}
-                        </small>
-                      </span>
-                    </label>
-                  ))}
-              </div>
-            ),
+        <div>
+          <b>Сотрудники OpenCode</b>
+          {all
+            .filter((r) => executable(r))
+            .map((r) => (
+              <label key={r.id} className="pickWorker">
+                <input
+                  type="checkbox"
+                  checked={ids.includes(r.id)}
+                  disabled={ids.length >= 8 && !ids.includes(r.id)}
+                  onChange={(e) =>
+                    change(e.target.checked ? [...ids, r.id] : ids.filter((id) => id !== r.id))
+                  }
+                />
+                <span>
+                  {r.person}
+                  <small>
+                    {studio.roles.find((x) => x.id === r.roleId)?.name}
+                    {r.write ? ' · запись' : ' · чтение'}
+                  </small>
+                  <small>
+                    {r.preferredModel} · {modelAuth(r.preferredModel)}
+                  </small>
+                </span>
+              </label>
+            ))}
+          {!all.some((r) => executable(r)) && (
+            <small className="muted">Нет сотрудников OpenCode. Создайте их в Конструкторе.</small>
+          )}
+        </div>
+        {all.some((r) => !executable(r) && ids.includes(r.id)) && (
+          <div>
+            <b>Исторический состав (не запускается)</b>
+            {all
+              .filter((r) => !executable(r) && ids.includes(r.id))
+              .map((r) => (
+                <label key={r.id} className="pickWorker">
+                  <input type="checkbox" checked onChange={() => change(ids.filter((id) => id !== r.id))} />
+                  <span>
+                    {r.person}
+                    <small>{sourceName[r.provider]} · можно убрать из команды</small>
+                  </span>
+                </label>
+              ))}
+          </div>
         )}
       </div>
       {!all.length && (
@@ -151,19 +162,11 @@ export function People({
   const rows = activity(events, jobs, Date.now(), 0).rows
   const who = (r: (typeof rows)[number]) => {
     const e = bySession.get(r.session)
-    return e?.workerId
-      ? e.name +
-          ' · ' +
-          e.role +
-          ' · ' +
-          (e.workerId.startsWith('qwen:') ? 'Qwen' : e.workerId.startsWith('kimi:') ? 'Kimi' : 'GPT')
-      : e?.name || r.role
+    return e?.name ? [e.name, e.role, e.model].filter(Boolean).join(' · ') : e?.role || r.role
   }
   const filtered = rows.filter((r) => !person || who(r) === person)
   const jobMap = new Map(jobs.map((j) => [j.id, j]))
-  const running = new Map(
-    jobs.flatMap((j) => j.steps.filter((s) => s.status === 'В работе').map((s) => [s.id, j.title] as const)),
-  )
+  const running = workerAssignments(jobs, events)
   const history = (
     <div className="stack">
       <div className="row spread wrap">
@@ -217,31 +220,54 @@ export function People({
           <h2>{project.name}</h2>
         </button>
         <small>
-          В команде · {ids.length}　Qwen · {roster.filter((r) => r.provider === 'qwen').length}　Kimi Code ·{' '}
-          {roster.filter((r) => r.provider === 'kimi-code').length}　Kimi ·{' '}
-          {roster.filter((r) => r.provider === 'kimi').length}　GPT ·{' '}
-          {roster.filter((r) => r.provider === 'codex').length}
+          В команде · {ids.length} · OpenCode · {roster.filter((r) => executable(r)).length} · Исторические ·{' '}
+          {roster.filter((r) => !executable(r)).length}
         </small>
       </div>
       <small>{project.path}</small>
       <div className="roster">
         {roster.map((r) => (
-          <div key={r.id} className="worker">
-            <span className={'initial ' + r.provider}>{r.person.slice(0, 1)}</span>
-            <span>
-              <b>{r.person}</b>
-              <small>
-                {studio.roles.find((x) => x.id === r.roleId)?.name} ·{' '}
-                {r.provider === 'qwen'
-                  ? 'Qwen'
-                  : r.provider === 'kimi-code'
-                    ? 'Kimi Code'
-                    : r.provider === 'kimi'
-                      ? 'Kimi'
-                      : 'GPT'}
-              </small>
-              <small>{running.get(r.id) || 'Нет активных задач'}</small>
-            </span>
+          <div key={r.id} className="worker workerActivityCard">
+            <div className="workerIdentity row">
+              <span className={'initial ' + r.provider}>{r.person.slice(0, 1)}</span>
+              <span>
+                <b>{r.person}</b>
+                <small>
+                  {r.prompt?.roleName || studio.roles.find((x) => x.id === r.roleId)?.name} ·{' '}
+                  {executable(r) ? modelAuth(r.preferredModel) : sourceName[r.provider] + ' · только история'}
+                </small>
+                {r.preferredModel && <small>{r.preferredModel}</small>}
+              </span>
+            </div>
+            {(running.get(r.id) || []).map(({ job, stage, index, activity: latest }) => (
+              <div className="workerAssignment stack" key={job.id + ':' + index}>
+                <small>Активная задача · {job.status}</small>
+                <button className="link workerTaskTitle" onClick={() => p.go('Студия', project.id, job.id)}>
+                  {job.title}
+                </button>
+                <div className="workerAction stack">
+                  <small>Последнее подтверждённое действие</small>
+                  <strong>{latest?.title || 'Действие ещё не зарегистрировано'}</strong>
+                  {latest && (latest.action || latest.actionStatus || latest.file) && (
+                    <small>
+                      {[
+                        latest.action,
+                        latest.actionStatus,
+                        latest.file && !latest.title.includes(latest.file) ? latest.file : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </small>
+                  )}
+                  {latest && (
+                    <small>
+                      {new Date(latest.time).toLocaleTimeString('ru-RU')} · попытка {stage.attempt}
+                    </small>
+                  )}
+                </div>
+              </div>
+            ))}
+            {!running.get(r.id)?.length && <small className="workerIdle">Нет активных задач</small>}
           </div>
         ))}
       </div>

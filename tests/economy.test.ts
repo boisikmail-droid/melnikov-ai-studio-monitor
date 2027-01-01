@@ -149,3 +149,55 @@ test('Составные поручения не получают рекомен
   assert.equal(simpleEdit('Измени цвет и текст в нескольких файлах'), false)
   assert.equal(simpleEdit('Проверь безопасность авторизации без записи'), false)
 })
+
+import { planPrompt, parsePlan } from '../server/planner.ts'
+
+test('M55: рекомендация команды учитывает возможности CLI, но сохраняет Qwen/MAX/чувствительные задачи', () => {
+  const cli = pool.map((r) => ({ ...r, provider: 'kimi-code' as const }))
+  const local = pool.map((r) => ({ ...r, provider: 'qwen' as const }))
+  const codex = pool.map((r) => ({ ...r, provider: 'codex' as const }))
+  const bounded = 'Добавь связную функцию и подключи её к интерфейсу'
+  assert.deepEqual(suggest('ECO', bounded, cli).roles, ['dev'])
+  assert.deepEqual(suggest('ECO', bounded, codex).roles, ['dev'])
+  assert.deepEqual(suggest('ECO', bounded, local).roles, ['dev', 'qa'])
+  assert.deepEqual(suggest('STANDARD', 'Измени цвет заголовка кнопки', cli).roles, ['dev'])
+  assert.deepEqual(suggest('STANDARD', bounded, cli).roles, ['dev', 'qa'])
+  assert.deepEqual(suggest('MAX', bounded, cli).roles, ['lead', 'dev', 'qa', 'review'])
+  assert.deepEqual(suggest('ECO', 'Исправь авторизацию', cli).roles, ['dev', 'qa', 'review'])
+  assert.deepEqual(suggest('ECO', 'Только проверка без записи', cli).roles, ['qa'])
+})
+
+test('M55: планировщик получает отдельно правила CLI и Qwen; утверждённые зависимости и readOnly не объединяются', () => {
+  const cli = { ...pool[1], id: 'kimi-dev', roleId: 'dev', provider: 'kimi-code' } as StudioRole
+  const qwen = { ...pool[1], id: 'qwen-dev', roleId: 'dev', provider: 'qwen' } as StudioRole
+  const cliPrompt = planPrompt([cli], 'ECO')
+  assert.match(cliPrompt, /cohesive-cli/)
+  assert.match(cliPrompt, /реальная зависимость|реальные зависимост|реальную зависимост/)
+  assert.doesNotMatch(cliPrompt, /one-file-local|Файл: src\/example.ts/)
+  const qwenPrompt = planPrompt([qwen], 'ECO')
+  assert.match(qwenPrompt, /one-file-local/)
+  assert.match(qwenPrompt, /Файл: src\/example.ts/)
+  assert.doesNotMatch(qwenPrompt, /cohesive-cli/)
+  const mixed = planPrompt([cli, qwen], 'MAX', true)
+  assert.match(mixed, /cohesive-cli/)
+  assert.match(mixed, /one-file-local/)
+  assert.match(mixed, /readOnly:true/)
+  assert.match(mixed, /финальную приёмку/)
+  const raw = {
+    summary: 'explicit independent work',
+    steps: [
+      { role: cli.id, task: 'write core', after: [] },
+      { role: cli.id, task: 'check only', readOnly: true, after: [1] },
+      { role: qwen.id, task: 'small connection only', after: [2] },
+    ],
+  }
+  const plan = parsePlan(JSON.stringify(raw), [cli, qwen])
+  assert.deepEqual(
+    plan.steps.map((s) => ({ write: s.write, after: s.after })),
+    [
+      { write: true, after: [] },
+      { write: false, after: [1] },
+      { write: true, after: [2] },
+    ],
+  )
+})

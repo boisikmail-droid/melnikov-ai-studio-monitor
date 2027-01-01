@@ -64,19 +64,8 @@ export function executable() {
     } catch {}
   throw Error('Codex не найден. Задайте STUDIO_CODEX — полный путь к codex.exe.')
 }
-export type Signal = {
-  type: 'start' | 'message' | 'tool' | 'test' | 'error' | 'file' | 'usage'
-  title: string
-  session?: string
-  model?: string
-  file?: string
-  check?: string
-  total?: number
-  input?: number
-  output?: number
-  cached?: number
-  reasoning?: number
-}
+import type { Signal, Options } from './executionTypes.ts'
+export type { Signal, Options } from './executionTypes.ts'
 // В журнал попадают только известные названия проверок и числовой код процесса.
 export function commandSignal(command: string, exitCode?: unknown, failed = false): Signal {
   const label =
@@ -92,15 +81,6 @@ export function commandSignal(command: string, exitCode?: unknown, failed = fals
   }
 }
 
-export type Options = {
-  cwd: string
-  prompt: string
-  write: boolean
-  signal: AbortSignal
-  report: (event: Signal) => void
-  model?: string
-  simple?: boolean
-}
 export function rpcTimeout(value = process.env.STUDIO_RPC_TIMEOUT) {
   const ms = Number(value)
   return Number.isSafeInteger(ms) && ms >= 100 && ms <= 1800000 ? ms : 20000

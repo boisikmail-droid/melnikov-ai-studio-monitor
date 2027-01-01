@@ -119,3 +119,54 @@
     width: 100%;
   }
 }
+
+.workerActivityCard {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 12px;
+}
+.workerIdentity {
+  align-items: flex-start;
+  min-width: 0;
+}
+.workerIdentity > span:last-child {
+  min-width: 0;
+}
+.workerAssignment {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  gap: 6px;
+}
+.workerTaskTitle {
+  text-align: left;
+  white-space: normal;
+  justify-self: start;
+  max-width: 100%;
+  font-weight: 650;
+}
+.workerAction {
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  border-radius: 6px;
+  padding: 8px 10px;
+  gap: 4px;
+}
+.workerAction strong {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.workerIdle {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.agentTaskTitle {
+  display: grid;
+  gap: 3px;
+  margin-bottom: 7px;
+  overflow-wrap: anywhere;
+}
+.agentTaskTitle small {
+  color: var(--muted);
+}

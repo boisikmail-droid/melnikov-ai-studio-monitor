@@ -113,9 +113,10 @@ export function attach(s: State): State {
       if (e.type === 'stop') task.status = 'Прервано'
       if (e.type === 'finish') task.status = 'Ход завершён'
       if (e.type === 'decision') task.status = 'Ожидает решения'
+      if (e.type === 'question') task.status = 'Ожидает ответа'
       if (e.type === 'reply') task.status = 'Ответ получен'
     }
-    if (e.type === 'finish' || e.type === 'stop') open.delete(key)
+    if (e.type === 'finish' || e.type === 'stop' || e.type === 'question') open.delete(key)
   }
   for (const [key, task] of open) {
     const p = byProject.get(task.project)!

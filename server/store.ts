@@ -9,6 +9,10 @@ import { sample, systemList } from './system.ts'
 import { fetchKimiQuota } from './kimiquota.ts'
 import { appVersion } from './version.ts'
 import { InputError, object } from './apiInput.ts'
+import { folderPath } from './folders.ts'
+import { initializeGit } from './gitWorkflow.ts'
+import { initProjectMemory, projectMemorySummaries } from './projectMemory.ts'
+import { initProjectGraph, graphEnabledProjects } from './projectGraph.ts'
 
 const defaults: Settings = {
   port: 4317,
@@ -101,6 +105,8 @@ export function createStore(home: string, notify: () => void) {
  CREATE VIEW budgets AS SELECT id,json_extract(data,'$.budget') tokens FROM projects UNION ALL SELECT '',json_extract(v,'$.budget') FROM meta WHERE k='settings';
  PRAGMA user_version=2;
  COMMIT;`)
+  initProjectMemory(db)
+  initProjectGraph(db)
   const get = (k: string) =>
     JSON.parse(String(db.prepare('SELECT v FROM meta WHERE k=?').get(k)?.v ?? 'null'))
   const set = (k: string, v: any) =>
@@ -271,12 +277,14 @@ export function createStore(home: string, notify: () => void) {
     refresh(p)
     revision++
   }
-  function add(path: unknown) {
+  function add(path: unknown, manageGit = false) {
     const root = local(path)
     if ([...projects.values()].some((p) => p.path.toLowerCase() === root.toLowerCase()))
       throw new Error('duplicate')
     if (pathsOverlap(profile, root)) throw new InputError('Проект пересекается с профилем монитора')
+    if (manageGit) initializeGit(root, true)
     const p: Project = {
+      ...(manageGit ? { gitWorkflow: true } : {}),
       id: randomUUID(),
       path: root,
       name: basename(root),
@@ -299,14 +307,25 @@ export function createStore(home: string, notify: () => void) {
     save(p)
     return projects.get(p.id)!
   }
-  function createProject(parent: unknown, name: unknown) {
+  function createProject(parent: unknown, name: unknown, manageGit = false) {
     const clean = typeof name === 'string' ? name.trim() : ''
-    if (!/^[\p{L}\d][\p{L}\d ._+-]{0,79}$/u.test(clean) || ['.', '..'].includes(clean))
+    if (
+      !/^[\p{L}\d][\p{L}\d ._+-]{0,79}$/u.test(clean) ||
+      ['.', '..'].includes(clean) ||
+      /[. ]$/.test(clean) ||
+      /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(clean)
+    )
       throw new InputError('Укажите короткое имя новой директории без вложенных путей')
-    const root = join(local(parent), clean)
+    const root = join(
+      typeof parent === 'string' && parent === join(parent, '..') ? folderPath(parent) : local(parent),
+      clean,
+    )
     if (pathsOverlap(profile, root)) throw new InputError('Проект пересекается с профилем монитора')
     if (fs.existsSync(root)) throw new InputError('Такая директория уже существует')
-    fs.mkdirSync(join(root, 'docs'), { recursive: true })
+    fs.mkdirSync(root) // Exclusive directory creation; never populate an existing project.
+    // M60 managed creation is genuinely empty; prior monitor scaffold remains available only in compatibility mode.
+    if (manageGit) return add(root, true)
+    fs.mkdirSync(join(root, 'docs'))
     const files: Record<string, string> = {
       'AGENTS.md': '# Инструкции проекта\n\nЗдесь будут храниться правила работы AI-агентов.\n',
       'docs/PROJECT.md':
@@ -409,9 +428,15 @@ export function createStore(home: string, notify: () => void) {
     const { total } = codexTokens.get(today.toISOString(), tomorrow.toISOString())!
     const count = db.prepare('SELECT COUNT(*) n FROM events').get()!
     const high = db.prepare('SELECT COALESCE(MAX(id),0) high FROM events').get()!
+    const memories = projectMemorySummaries(db)
+    const graphProjects = graphEnabledProjects(db)
     return {
       settings: publicSettings(),
-      projects: [...projects.values()],
+      projects: [...projects.values()].map((p) => ({
+        ...p,
+        memory: memories.get(p.id),
+        ...(graphProjects.has(p.id) ? { graphify: graphProjects.get(p.id) } : {}),
+      })),
       diagnostics,
       system,
       version: appVersion,
@@ -458,6 +483,13 @@ export function createStore(home: string, notify: () => void) {
         ]),
       )
       return projects.get(id)
+    },
+    enableGit(id: string) {
+      const p = projects.get(id)
+      if (!p) throw new InputError('Проект не найден')
+      initializeGit(p.path, false)
+      save({ ...p, gitWorkflow: true })
+      return projects.get(id)!
     },
     remove(id: string) {
       watchers.get(id)?.close()
